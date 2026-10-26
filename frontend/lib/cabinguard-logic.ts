@@ -442,5 +442,9 @@ export interface LiveTelemetryPayload {
     phonesBbox?: Array<[number, number, number, number]>;
   };
   latestEvent?: SafetyEventRecord;
+  /** JPEG data URL of the camera frame processed by the backend (data:image/jpeg;base64,...) */
+  frame?: string | null;
+  frameSize?: { width: number; height: number };
+  videoSource?: string;
 }
 

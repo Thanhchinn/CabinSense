@@ -232,10 +232,12 @@ class FacialLandmarksSynthesizer:
         p_nose = (nose[0], nose[1])
         # 2: Chin
         p_chin = (nose[0], nose[1] + eye_dist * 1.35)
-        # 3: Left eye outer
-        p_leye_outer = (l_eye[0] - eye_dist * 0.25, l_eye[1])
-        # 4: Right eye outer
-        p_reye_outer = (r_eye[0] + eye_dist * 0.25, r_eye[1])
+        # 3: Image-left eye outer corner / 4: Image-right eye outer corner
+        # NOTE: COCO 'left_eye' is the person's left eye, which appears on the image RIGHT.
+        # The 3D model expects image-left at x=-43, so order eyes by image x coordinate.
+        img_left_eye, img_right_eye = (l_eye, r_eye) if l_eye[0] <= r_eye[0] else (r_eye, l_eye)
+        p_leye_outer = (img_left_eye[0] - eye_dist * 0.25, img_left_eye[1])
+        p_reye_outer = (img_right_eye[0] + eye_dist * 0.25, img_right_eye[1])
         # 5: Left mouth corner
         p_lmouth = (mouth_center[0] - eye_dist * 0.45, mouth_center[1])
         # 6: Right mouth corner

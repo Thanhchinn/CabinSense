@@ -27,6 +27,7 @@ export interface CabinHudCanvasProps {
   ovalOutOfBounds?: boolean;
   cameraLabel?: string;
   videoElement?: HTMLVideoElement | null;
+  frameImage?: HTMLImageElement | null; // Latest JPEG frame streamed from Python backend
   compactMode?: boolean;
 
   // Real AI Live Stream Overlays (fed from WebSocket)
@@ -69,6 +70,7 @@ export default function CabinHudCanvas({
   ovalOutOfBounds = false,
   cameraLabel = 'CAM_01 | 1280x720 | IR Mode',
   videoElement = null,
+  frameImage = null,
   compactMode = false,
   realLandmarks50,
   realDriverBbox,
@@ -97,6 +99,7 @@ export default function CabinHudCanvas({
     ovalOutOfBounds,
     cameraLabel,
     videoElement,
+    frameImage,
     compactMode,
     realLandmarks50,
     realDriverBbox,
@@ -126,6 +129,7 @@ export default function CabinHudCanvas({
       ovalOutOfBounds,
       cameraLabel,
       videoElement,
+      frameImage,
       compactMode,
       realLandmarks50,
       realDriverBbox,
@@ -151,13 +155,19 @@ export default function CabinHudCanvas({
       const h = canvas.height;
 
       // 1. Background Cabin Interior or Live Webcam Frame
-      if (p.videoElement && p.videoElement.readyState >= 2) {
+      const frameSource: CanvasImageSource | null =
+        p.frameImage && p.frameImage.complete && p.frameImage.naturalWidth > 0
+          ? p.frameImage
+          : p.videoElement && p.videoElement.readyState >= 2
+          ? p.videoElement
+          : null;
+      if (frameSource) {
         ctx.save();
         if (p.mirrorMode) {
           ctx.translate(w, 0);
           ctx.scale(-1, 1);
         }
-        ctx.drawImage(p.videoElement, 0, 0, w, h);
+        ctx.drawImage(frameSource, 0, 0, w, h);
         ctx.restore();
 
         // Subtle dark IR vignette overlay for HUD legibility
@@ -438,9 +448,10 @@ export default function CabinHudCanvas({
             ctx.fillText('CELL PHONE', x1 + 6, y1 - 6);
           });
         }
-      } else {
+      } else if (!frameSource) {
         // ==========================================
         // SYNTHETIC SIMULATION (FALLBACK / MOCK PRESET)
+        // Only when there is no real camera image underneath.
         // ==========================================
         const breath = Math.sin(tick * 0.06) * 2;
         const yawOffset = (p.yaw / 45) * 28;

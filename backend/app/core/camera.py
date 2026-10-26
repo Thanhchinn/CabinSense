@@ -6,6 +6,7 @@ Includes graceful fallback to synthetic cabin driver feed if physical camera is 
 """
 
 import cv2
+import math
 import time
 import threading
 import numpy as np
@@ -148,7 +149,6 @@ class CameraStream:
         return img
 
     def _update(self):
-        import math
         while self.running:
             frame = None
             if not self.synthetic_mode and self.cap and self.cap.isOpened():
@@ -188,8 +188,16 @@ class CameraStream:
         return self.circular_ram.export_clip(output_path, fps=float(self.fps))
 
     def stop(self):
+        """Stop grabbing thread and release the physical webcam (turns off camera LED)."""
         self.running = False
         if self.thread and self.thread.is_alive():
-            self.thread.join(timeout=1.0)
-        if self.cap and self.cap.isOpened():
-            self.cap.release()
+            self.thread.join(timeout=2.0)
+        if self.cap is not None:
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+            self.cap = None
+        with self.buffer_lock:
+            self.ring_buffer.clear()
+        print(f"[CameraStream] Released source {self.src}", flush=True)
