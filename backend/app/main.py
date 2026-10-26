@@ -312,32 +312,28 @@ def process_frame(frame: np.ndarray) -> Dict[str, Any]:
     phone_detected = bool(driver_occ["phoneDetected"]) if driver_occ else False
     phones_bbox: List[List[float]] = []
 
-    if driver_detected and raw_detections:
-        k = raw_detections[0]["keypoints"]
-        has_conf = k.shape[1] > 2
-        head_kpts_5 = [
-            (float(k[i, 0]), float(k[i, 1]), float(k[i, 2]) if has_conf else 0.9) for i in range(5)
-        ]
-        dms_res = landmarks_synth.process(
-            head_kpts_5=head_kpts_5,
-            frame_shape=(height, width),
-            t_now=time.time(),
-            ear_thresh=fsm.ear_threshold if fsm else 0.22,
-        )
+    # Run high-precision DMS via MediaPipe FaceLandmarker (EAR, MAR, Head Pose, 50 Landmarks)
+    dms_res = landmarks_synth.process_frame(
+        frame=frame,
+        t_now=time.time(),
+        ear_thresh=fsm.ear_threshold if fsm else 0.22,
+    )
+
+    if dms_res["face_detected"]:
+        driver_detected = True
         ear = dms_res["ear"]
         mar = dms_res["mar"]
-        perclos = dms_res["perclos_60s_pct"]  # ratio 0..1
+        perclos = dms_res["perclos_60s_pct"]
         yaw = dms_res["head_pose"]["yaw"]
         pitch = dms_res["head_pose"]["pitch"]
         roll = dms_res["head_pose"]["roll"]
         gaze_status = dms_res["head_pose"]["gaze_status"]
-        landmarks50 = [
-            [round(pt[0] / width, 4), round(pt[1] / height, 4), round(pt[2], 2)]
-            for pt in dms_res.get("landmarks_50", [])
-        ]
-        if phone_detected:
-            rw = k[10, :2]
-            phones_bbox.append(_norm_box([rw[0] - 25, rw[1] - 40, rw[0] + 25, rw[1] + 40], width, height))
+        landmarks50 = dms_res.get("landmarks_50", [])
+
+    if driver_detected and raw_detections and phone_detected:
+        k = raw_detections[0]["keypoints"]
+        rw = k[10, :2]
+        phones_bbox.append(_norm_box([rw[0] - 25, rw[1] - 40, rw[0] + 25, rw[1] + 40], width, height))
 
     fsm_res = fsm.update(
         driver_detected=driver_detected, ear=ear, mar=mar, yaw=yaw, pitch=pitch,
@@ -359,6 +355,16 @@ def process_frame(frame: np.ndarray) -> Dict[str, Any]:
             "action": occ["occupantStatus"],
         })
 
+    driver_box = _norm_box(driver_occ["bbox"], width, height) if driver_occ else None
+    if driver_box is None and landmarks50:
+        xs = [pt[0] for pt in landmarks50]
+        ys = [pt[1] for pt in landmarks50]
+        driver_box = [
+            max(0.0, round(min(xs) - 0.06, 4)),
+            max(0.0, round(min(ys) - 0.10, 4)),
+            min(1.0, round(max(xs) + 0.06, 4)),
+            min(1.0, round(max(ys) + 0.08, 4)),
+        ]
     level_map = {"SAFE": "SAFE", "WARNING": "WARN", "CRITICAL": "DANGER", "NO_FACE": "WARN"}
 
     return {
@@ -379,7 +385,7 @@ def process_frame(frame: np.ndarray) -> Dict[str, Any]:
                 "headPose": {"yaw": round(yaw, 1), "pitch": round(pitch, 1), "roll": round(roll, 1),
                              "gazeStatus": gaze_status},
                 "landmarks50": landmarks50,
-                "driverBbox": _norm_box(driver_occ["bbox"], width, height) if driver_occ else None,
+                "driverBbox": driver_box,
             },
             "oms": {
                 "totalOccupants": len(occupants),
@@ -510,7 +516,7 @@ async def monitor_telemetry_ws(websocket: WebSocket):
                 "frameSize": {"width": width, "height": height},
                 "videoSource": cam.source_type,
             }
-            await websocket.send_text(json.dumps(payload))
+            await websocket.send_text(json.dumps(payload, default=lambda o: float(o) if hasattr(o, '__float__') else str(o)))
 
             # Throttle to ~30 FPS
             elapsed = time.perf_counter() - t_start
