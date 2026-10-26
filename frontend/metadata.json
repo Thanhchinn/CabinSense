@@ -1,0 +1,6 @@
+{
+  "name": "CabinGuard AI — In-Cabin DMS & OMS",
+  "description": "Hệ thống AI Giám sát Tài xế (DMS) & Hành khách Khoang lái (OMS) thời gian thực kèm công cụ Benchmark Edge AI (PyTorch / ONNX / TensorRT).",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,345 @@
+'use client';
+
+import React, { useState } from 'react';
+import Link from 'next/link';
+import {
+  Eye,
+  Users,
+  Smartphone,
+  Cpu,
+  ArrowRight,
+  Play,
+  Gauge,
+  CheckCircle2,
+  GitBranch,
+  FileCode2,
+  Activity,
+} from 'lucide-react';
+import CabinHudCanvas from '@/components/CabinHudCanvas';
+import type { SimulationScenario } from '@/lib/cabinguard-logic';
+
+const FEATURE_CARDS = [
+  {
+    id: 'dms',
+    title: '1. Giám Sát Tài Xế (DMS)',
+    href: '/monitor',
+    icon: Eye,
+    metrics: [
+      'Đo EAR (6 điểm mắt) & MAR (8 điểm môi) tốc độ 60 FPS',
+      'Tính PERCLOS cửa sổ trượt 60s (ngưỡng Euro NCAP 15%)',
+      'Ước lượng góc đầu 3D (Yaw / Pitch / Roll) chống mất tập trung',
+    ],
+  },
+  {
+    id: 'oms',
+    title: '2. Giám Sát Khoang Lái (OMS)',
+    href: '/monitor',
+    icon: Users,
+    metrics: [
+      'YOLOv11-Pose 17 điểm khớp COCO đếm số người trong cabin (2/5)',
+      'Kiểm tra trạng thái thắt dây an toàn từng ghế theo thời gian thực',
+      'Xử lý điểm khớp bị vô-lăng che khuất (occluded=1) bằng Heatmap',
+    ],
+  },
+  {
+    id: 'action',
+    title: '3. Nhận Diện Hành Vi Phức Tạp',
+    href: '/upload',
+    icon: Smartphone,
+    metrics: [
+      'Mạng đồ thị không-thời gian ST-GCN phân tích chuỗi T frames',
+      'Phát hiện dùng điện thoại khi lái & bỏ hai tay khỏi vô-lăng',
+      'Lưu bằng chứng pháp y (Forensic Clip 5s + đồ thị chuỗi thời gian)',
+    ],
+  },
+  {
+    id: 'edge',
+    title: '4. Tối Ưu Hóa Edge AI',
+    href: '/benchmark',
+    icon: Cpu,
+    metrics: [
+      'Chuyển đổi nóng (Hot-swap) PyTorch FP32 / ONNX / TensorRT FP16',
+      'Tăng tốc 3.3x (94.6 FPS, độ trễ 10.5 ms), giảm 71% VRAM (410 MB)',
+      'Xử lý 100% tại biên (Edge In-Memory), bảo mật dữ liệu khuôn mặt',
+    ],
+  },
+];
+
+export default function LandingPage() {
+  const [previewScenario, setPreviewScenario] = useState<SimulationScenario>('normal');
+
+  const previewStats =
+    previewScenario === 'drowsy'
+      ? { ear: 0.13, mar: 0.19, perclos: 22.4, yaw: -4.2, pitch: -18.5, severity: 'DANGER' as const }
+      : previewScenario === 'yawning'
+      ? { ear: 0.25, mar: 0.68, perclos: 9.8, yaw: -1.5, pitch: 2.1, severity: 'WARN' as const }
+      : { ear: 0.31, mar: 0.18, perclos: 4.2, yaw: -3.2, pitch: 1.8, severity: 'SAFE' as const };
+
+  return (
+    <main className="flex-1 flex flex-col justify-between bg-[#0B0F19]">
+      <div className="max-w-[1400px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-10 space-y-8">
+        {/* Hero Section: 2 Columns (55% Left - 45% Right) */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch bg-[#111827] border border-[#1F2937] rounded-[8px] p-6 lg:p-8">
+          {/* Left Column (7/12 ~ 58%) */}
+          <div className="lg:col-span-7 flex flex-col justify-between space-y-6">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[#06B6D4] tracking-wider">
+                <span>COMPUTER VISION & EDGE AI PORTFOLIO</span>
+                <span className="text-[#64748B]">·</span>
+                <span className="text-[#9CA3AF]">IN-CABIN DMS & OMS</span>
+              </div>
+
+              <h1
+                className="text-2xl sm:text-3xl lg:text-[32px] font-bold text-[#F9FAFB] leading-[1.25] tracking-tight"
+                style={{ textWrap: 'balance' }}
+              >
+                Hệ Thống AI Giám Sát Tài Xế (DMS) &amp; Hành Khách Khoang Lái (OMS) Thời Gian Thực
+              </h1>
+
+              <p className="text-sm sm:text-base text-[#9CA3AF] leading-relaxed max-w-2xl">
+                Giải pháp thị giác máy tính đa tác vụ tại biên kết hợp trích xuất 50 điểm mốc khuôn mặt, khung xương 17 điểm COCO và mạng hành vi ST-GCN, tối ưu hóa suy luận thời gian thực với TensorRT FP16.
+              </p>
+
+              {/* 4 Tech Stack Specs */}
+              <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-mono text-[#F9FAFB] border-y border-[#1F2937] py-3">
+                <span className="text-[#06B6D4] font-semibold">50 Facial Landmarks</span>
+                <span className="text-[#64748B]">/</span>
+                <span>YOLOv11-Pose 17 Kpts</span>
+                <span className="text-[#64748B]">/</span>
+                <span>ST-GCN Action</span>
+                <span className="text-[#64748B]">/</span>
+                <span className="text-[#10B981]">TensorRT FP16</span>
+              </div>
+            </div>
+
+            {/* CTA Buttons & Quick Navigation */}
+            <div className="space-y-4 pt-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <Link
+                  href="/monitor"
+                  className="h-10 px-5 rounded-[6px] bg-[#06B6D4] hover:bg-[#06B6D4]/90 text-[#0B0F19] font-bold text-sm flex items-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Bắt Đầu Webcam Live</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+
+                <Link
+                  href="/upload"
+                  className="h-10 px-4 rounded-[6px] bg-[#1E293B] hover:bg-[#1E293B]/80 text-[#F9FAFB] border border-[#06B6D4]/50 font-medium text-sm flex items-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <span>Chạy Thử Video Mẫu (Không cần Webcam)</span>
+                </Link>
+
+                <Link
+                  href="/benchmark"
+                  className="h-10 px-4 rounded-[6px] bg-[#0B0F19] hover:bg-[#1E293B] text-[#9CA3AF] hover:text-[#F9FAFB] border border-[#1F2937] font-medium text-sm flex items-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <Gauge className="w-4 h-4 text-[#06B6D4]" />
+                  <span>Xem So Sánh Benchmark</span>
+                </Link>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 text-xs text-[#9CA3AF] font-mono tabular-nums">
+                <span>Luồng chuẩn:</span>
+                <Link href="/calibration" className="text-[#06B6D4] hover:underline">
+                  1. Hiệu chuẩn cá nhân (/calibration)
+                </Link>
+                <span>→</span>
+                <Link href="/monitor" className="text-[#06B6D4] hover:underline">
+                  2. Giám sát thực (/monitor)
+                </Link>
+                <span>→</span>
+                <Link href="/events" className="text-[#06B6D4] hover:underline">
+                  3. Nhật ký pháp y (/events)
+                </Link>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Column (5/12 ~ 42%): Interactive HUD Preview Card */}
+          <div className="lg:col-span-5 flex flex-col justify-between bg-[#0B0F19] border border-[#1F2937] rounded-[8px] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#06B6D4]" />
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                  Mô Phỏng Telemetry Buồng Lái
+                </span>
+              </div>
+
+              {/* Interactive scenario toggle right in hero preview */}
+              <div className="flex items-center gap-1 bg-[#111827] p-0.5 rounded border border-[#1F2937]">
+                <button
+                  type="button"
+                  onClick={() => setPreviewScenario('normal')}
+                  className={`px-2 py-1 rounded text-[11px] font-mono transition-colors ${
+                    previewScenario === 'normal'
+                      ? 'bg-[#1E293B] text-[#10B981] border border-[#10B981]/40'
+                      : 'text-[#9CA3AF] hover:text-[#F9FAFB]'
+                  }`}
+                >
+                  Tỉnh táo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewScenario('yawning')}
+                  className={`px-2 py-1 rounded text-[11px] font-mono transition-colors ${
+                    previewScenario === 'yawning'
+                      ? 'bg-[#1E293B] text-[#F59E0B] border border-[#F59E0B]/40'
+                      : 'text-[#9CA3AF] hover:text-[#F9FAFB]'
+                  }`}
+                >
+                  Ngáp
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewScenario('drowsy')}
+                  className={`px-2 py-1 rounded text-[11px] font-mono transition-colors ${
+                    previewScenario === 'drowsy'
+                      ? 'bg-[#1E293B] text-[#EF4444] border border-[#EF4444]/40'
+                      : 'text-[#9CA3AF] hover:text-[#F9FAFB]'
+                  }`}
+                >
+                  Buồn ngủ
+                </button>
+              </div>
+            </div>
+
+            <CabinHudCanvas
+              scenario={previewScenario}
+              severity={previewStats.severity}
+              ear={previewStats.ear}
+              mar={previewStats.mar}
+              perclos={previewStats.perclos}
+              yaw={previewStats.yaw}
+              pitch={previewStats.pitch}
+              roll={-0.5}
+              fps={58.4}
+              detMs={4.2}
+              kptMs={6.8}
+              stgcnMs={3.1}
+              compactMode={true}
+            />
+
+            {/* Floating Telemetry Readout Bar */}
+            <div className="grid grid-cols-4 gap-2 bg-[#111827] border border-[#1F2937] rounded-[6px] p-2.5 font-mono tabular-nums text-center">
+              <div>
+                <div className="text-[11px] text-[#9CA3AF]">EAR</div>
+                <div
+                  className={`text-sm font-bold ${
+                    previewStats.ear < 0.22 ? 'text-[#EF4444]' : 'text-[#10B981]'
+                  }`}
+                >
+                  {previewStats.ear.toFixed(2)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#9CA3AF]">MAR</div>
+                <div
+                  className={`text-sm font-bold ${
+                    previewStats.mar > 0.6 ? 'text-[#F59E0B]' : 'text-[#F9FAFB]'
+                  }`}
+                >
+                  {previewStats.mar.toFixed(2)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#9CA3AF]">PERCLOS</div>
+                <div
+                  className={`text-sm font-bold ${
+                    previewStats.perclos > 15 ? 'text-[#EF4444]' : 'text-[#10B981]'
+                  }`}
+                >
+                  {previewStats.perclos.toFixed(1)}%
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#9CA3AF]">TỐC ĐỘ</div>
+                <div className="text-sm font-bold text-[#06B6D4]">58 FPS</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 4 Core Feature Cards Grid */}
+        <section aria-label="4 Tính năng cốt lõi" className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold uppercase tracking-wider text-[#F9FAFB] flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-[#06B6D4]" />
+              <span>Kiến Trúc 4 Phân Hệ Cốt Lõi (DMS · OMS · Action · Edge AI)</span>
+            </h2>
+            <Link
+              href="/pipeline"
+              className="text-xs font-mono text-[#06B6D4] hover:underline flex items-center gap-1"
+            >
+              <span>Xem chi tiết công thức &amp; sơ đồ Tensor</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {FEATURE_CARDS.map((card) => {
+              const IconComponent = card.icon;
+              return (
+                <Link
+                  key={card.id}
+                  href={card.href}
+                  className="group bg-[#111827] hover:bg-[#1E293B]/75 border border-[#1F2937] hover:border-[#06B6D4]/50 rounded-[8px] p-5 flex flex-col justify-between transition-colors"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="w-9 h-9 rounded-[6px] bg-[#0B0F19] border border-[#1F2937] flex items-center justify-center text-[#06B6D4] group-hover:border-[#06B6D4]/50">
+                        <IconComponent className="w-4 h-4" />
+                      </span>
+                      <ArrowRight className="w-4 h-4 text-[#64748B] group-hover:text-[#06B6D4] transition-colors" />
+                    </div>
+
+                    <h3 className="text-base font-semibold text-[#F9FAFB] group-hover:text-[#06B6D4] transition-colors">
+                      {card.title}
+                    </h3>
+
+                    <ul className="space-y-2 text-xs text-[#9CA3AF] leading-relaxed">
+                      {card.metrics.map((m, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <span className="text-[#06B6D4] font-mono mt-0.5">·</span>
+                          <span>{m}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="pt-4 mt-4 border-t border-[#1F2937] flex items-center justify-between text-xs font-mono text-[#06B6D4]">
+                    <span>Mở phân hệ</span>
+                    <span>{card.href}</span>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+
+      {/* Footer (48px as specified on Page 5) */}
+      <footer className="h-auto sm:h-12 bg-[#111827] border-t border-[#1F2937] px-4 lg:px-8 py-3 sm:py-0 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#9CA3AF]">
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="font-medium text-[#F9FAFB]">CabinGuard AI v1.0 — Computer Vision &amp; Edge AI Engineer Demo</span>
+          <span className="text-[#64748B]">·</span>
+          <Link href="/pipeline" className="hover:text-[#06B6D4] flex items-center gap-1 transition-colors">
+            <GitBranch className="w-3.5 h-3.5" />
+            <span>Kiến trúc &amp; Model Registry</span>
+          </Link>
+          <span className="text-[#64748B]">·</span>
+          <Link href="/pipeline#math-spec" className="hover:text-[#06B6D4] flex items-center gap-1 transition-colors">
+            <FileCode2 className="w-3.5 h-3.5" />
+            <span>Tài liệu Kỹ thuật &amp; Công thức</span>
+          </Link>
+        </div>
+
+        <div className="flex items-center gap-2 font-mono text-[11px] text-[#10B981]">
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          <span>FastAPI + WebSocket + TensorRT Engine: Sẵn sàng</span>
+        </div>
+      </footer>
+    </main>
+  );
+}
