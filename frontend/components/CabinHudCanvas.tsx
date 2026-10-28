@@ -27,7 +27,9 @@ export interface CabinHudCanvasProps {
   ovalOutOfBounds?: boolean;
   cameraLabel?: string;
   videoElement?: HTMLVideoElement | null;
+  videoRef?: React.RefObject<HTMLVideoElement | null>;
   frameImage?: HTMLImageElement | null; // Latest JPEG frame streamed from Python backend
+  frameImageRef?: React.RefObject<HTMLImageElement | null>;
   compactMode?: boolean;
 
   // Real AI Live Stream Overlays (fed from WebSocket)
@@ -70,7 +72,9 @@ export default function CabinHudCanvas({
   ovalOutOfBounds = false,
   cameraLabel = 'CAM_01 | 1280x720 | IR Mode',
   videoElement = null,
+  videoRef,
   frameImage = null,
+  frameImageRef,
   compactMode = false,
   realLandmarks50,
   realDriverBbox,
@@ -99,7 +103,9 @@ export default function CabinHudCanvas({
     ovalOutOfBounds,
     cameraLabel,
     videoElement,
+    videoRef,
     frameImage,
+    frameImageRef,
     compactMode,
     realLandmarks50,
     realDriverBbox,
@@ -129,7 +135,9 @@ export default function CabinHudCanvas({
       ovalOutOfBounds,
       cameraLabel,
       videoElement,
+      videoRef,
       frameImage,
+      frameImageRef,
       compactMode,
       realLandmarks50,
       realDriverBbox,
@@ -155,11 +163,13 @@ export default function CabinHudCanvas({
       const h = canvas.height;
 
       // 1. Background Cabin Interior or Live Webcam Frame
+      const videoEl = p.videoRef?.current || p.videoElement;
+      const frameImg = p.frameImageRef?.current || p.frameImage;
       const frameSource: CanvasImageSource | null =
-        p.frameImage && p.frameImage.complete && p.frameImage.naturalWidth > 0
-          ? p.frameImage
-          : p.videoElement && p.videoElement.readyState >= 2
-          ? p.videoElement
+        frameImg && frameImg.complete && frameImg.naturalWidth > 0
+          ? frameImg
+          : videoEl && videoEl.readyState >= 2
+          ? videoEl
           : null;
       if (frameSource) {
         ctx.save();

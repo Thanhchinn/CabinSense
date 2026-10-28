@@ -16,6 +16,7 @@ import {
   Activity,
 } from 'lucide-react';
 import CabinHudCanvas from '@/components/CabinHudCanvas';
+import { useCabinGuard } from '@/lib/cabinguard-context';
 import type { SimulationScenario } from '@/lib/cabinguard-logic';
 
 const FEATURE_CARDS = [
@@ -67,6 +68,7 @@ const FEATURE_CARDS = [
 
 export default function LandingPage() {
   const [previewScenario, setPreviewScenario] = useState<SimulationScenario>('normal');
+  const { backendConnectionState, systemStatus } = useCabinGuard();
 
   const previewStats =
     previewScenario === 'drowsy'
@@ -83,10 +85,27 @@ export default function LandingPage() {
           {/* Left Column (7/12 ~ 58%) */}
           <div className="lg:col-span-7 flex flex-col justify-between space-y-6">
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[#06B6D4] tracking-wider">
-                <span>COMPUTER VISION & EDGE AI PORTFOLIO</span>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono tracking-wider">
+                <span className="text-[#06B6D4]">COMPUTER VISION & EDGE AI PORTFOLIO</span>
                 <span className="text-[#64748B]">·</span>
                 <span className="text-[#9CA3AF]">IN-CABIN DMS & OMS</span>
+                <span className="text-[#64748B]">·</span>
+                {backendConnectionState === 'online' ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[11px] font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    FastAPI :8000 Live ({systemStatus?.device || 'CPU'})
+                  </span>
+                ) : backendConnectionState === 'checking' ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#06B6D4]/15 border border-[#06B6D4]/30 text-[#06B6D4] text-[11px]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#06B6D4] animate-spin" />
+                    Đang kết nối :8000...
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 text-[11px]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                    Backend Offline (Chế độ Mô phỏng)
+                  </span>
+                )}
               </div>
 
               <h1

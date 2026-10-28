@@ -49,3 +49,8 @@ data/*.db-shm
 .DS_Store
 Thumbs.db
 *.log
+
+# AI Assistant Agent Kit & Rules (Local Only)
+.agents/
+.agent/
+AGENTS.md

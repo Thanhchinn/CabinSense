@@ -10,7 +10,7 @@ Stores:
 import sqlite3
 import json
 import os
-from typing import Dict, Any, List, Optional
+from typing import Any
 from datetime import datetime
 
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "data", "cabinguard.db")
@@ -62,16 +62,16 @@ class DatabaseManager:
             CREATE TABLE IF NOT EXISTS calibration_profiles (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 profile_name TEXT NOT NULL,
-                baseline_ear REAL DEFAULT 0.32,
-                baseline_mar REAL DEFAULT 0.18,
-                baseline_yaw REAL DEFAULT 0.0,
-                baseline_pitch REAL DEFAULT 0.0,
+                baseline_ear REAL NOT NULL,
+                baseline_mar REAL NOT NULL,
+                baseline_yaw REAL NOT NULL,
+                baseline_pitch REAL NOT NULL,
                 is_active INTEGER DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
             """)
 
-            # 3. SAFETY_EVENTS
+            # 3. SAFETY_EVENTS (Forensic audit trail)
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS safety_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,7 +85,7 @@ class DatabaseManager:
             )
             """)
 
-            # 4. EVENT_TELEMETRY_SERIES
+            # 4. EVENT_TELEMETRY_SERIES (Synchronized 10s graph data points)
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS event_telemetry_series (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,14 +100,14 @@ class DatabaseManager:
             """)
             conn.commit()
 
-    def get_settings(self) -> Dict[str, Any]:
+    def get_settings(self) -> dict[str, Any]:
         with self._get_connection() as conn:
             row = conn.execute("SELECT * FROM system_settings WHERE id = 1").fetchone()
             if row:
                 return dict(row)
             return {}
 
-    def update_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+    def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         allowed = {
             "ear_threshold", "microsleep_sec", "yawn_mar_threshold", "yawn_sec",
             "perclos_threshold", "yaw_limit", "pitch_limit", "camera_index",
@@ -133,10 +133,10 @@ class DatabaseManager:
         event_type: str,
         severity: str,
         reason: str,
-        metrics: Dict[str, Any],
-        video_clip_path: Optional[str] = None,
-        snapshot_path: Optional[str] = None,
-        telemetry_series: Optional[List[Dict[str, Any]]] = None
+        metrics: dict[str, Any],
+        video_clip_path: str | None = None,
+        snapshot_path: str | None = None,
+        telemetry_series: list[dict[str, Any]] | None = None
     ) -> int:
         timestamp = datetime.now().isoformat()
         metrics_json = json.dumps(metrics)
@@ -159,7 +159,7 @@ class DatabaseManager:
             conn.commit()
             return event_id
 
-    def get_events(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
+    def get_events(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         with self._get_connection() as conn:
             rows = conn.execute("""
             SELECT * FROM safety_events ORDER BY id DESC LIMIT ? OFFSET ?
@@ -170,12 +170,12 @@ class DatabaseManager:
                 if item.get("metrics_json"):
                     try:
                         item["metrics"] = json.loads(item["metrics_json"])
-                    except:
+                    except (json.JSONDecodeError, TypeError):
                         item["metrics"] = {}
                 results.append(item)
             return results
 
-    def get_event_by_id(self, event_id: int) -> Optional[Dict[str, Any]]:
+    def get_event_by_id(self, event_id: int) -> dict[str, Any] | None:
         with self._get_connection() as conn:
             row = conn.execute("SELECT * FROM safety_events WHERE id = ?", (event_id,)).fetchone()
             if not row:
@@ -184,17 +184,16 @@ class DatabaseManager:
             if item.get("metrics_json"):
                 try:
                     item["metrics"] = json.loads(item["metrics_json"])
-                except:
+                except (json.JSONDecodeError, TypeError):
                     item["metrics"] = {}
 
-            # Fetch telemetry series
             series_rows = conn.execute("""
             SELECT t_offset_ms, ear, mar, yaw, pitch FROM event_telemetry_series WHERE event_id = ? ORDER BY t_offset_ms ASC
             """, (event_id,)).fetchall()
             item["telemetry_series"] = [dict(s) for s in series_rows]
             return item
 
-    def get_calibration_profiles(self) -> List[Dict[str, Any]]:
+    def get_calibration_profiles(self) -> list[dict[str, Any]]:
         with self._get_connection() as conn:
             rows = conn.execute("SELECT * FROM calibration_profiles ORDER BY id DESC").fetchall()
             return [dict(r) for r in rows]

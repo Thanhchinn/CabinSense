@@ -24,10 +24,10 @@ import threading
 import numpy as np
 import cv2
 from datetime import datetime
-from typing import Dict, Any, List, Optional
+from typing import Any, Annotated
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -55,12 +55,12 @@ STREAM_JPEG_QUALITY = 70
 
 # Global State Singletons
 db = DatabaseManager()
-camera_stream: Optional[CameraStream] = None
+camera_stream: CameraStream | None = None
 camera_source: Any = 0
 camera_lock = threading.Lock()
 active_clients = 0
-model: Optional[YOLO] = None
-fsm: Optional[SafetyFSM] = None
+model: YOLO | None = None
+fsm: SafetyFSM | None = None
 landmarks_synth = FacialLandmarksSynthesizer()
 perclos_tracker = PerclosTracker(window_seconds=60)
 occupant_analyzer = OccupantAnalyzer(is_lhd=True)
@@ -146,20 +146,63 @@ app.mount("/data/events", StaticFiles(directory=EVENTS_DIR), name="events")
 app.mount("/data/snapshots", StaticFiles(directory=SNAPSHOTS_DIR), name="snapshots")
 
 
-# --- Pydantic Models ---
+# --- Pydantic v2 Models ---
 
 class SettingsUpdate(BaseModel):
-    ear_threshold: Optional[float] = None
-    microsleep_sec: Optional[float] = None
-    yawn_mar_threshold: Optional[float] = None
-    yawn_sec: Optional[float] = None
-    perclos_threshold: Optional[float] = None
-    yaw_limit: Optional[float] = None
-    pitch_limit: Optional[float] = None
-    camera_index: Optional[int] = None
-    resolution: Optional[str] = None
-    mirror_mode: Optional[int] = None
-    buzzer_enabled: Optional[int] = None
+    ear_threshold: float | None = None
+    microsleep_sec: float | None = None
+    yawn_mar_threshold: float | None = None
+    yawn_sec: float | None = None
+    perclos_threshold: float | None = None
+    yaw_limit: float | None = None
+    pitch_limit: float | None = None
+    camera_index: int | None = None
+    resolution: str | None = None
+    mirror_mode: int | None = None
+    buzzer_enabled: int | None = None
+
+
+class SettingsResponse(BaseModel):
+    id: int = 1
+    ear_threshold: float = 0.22
+    microsleep_sec: float = 1.5
+    yawn_mar_threshold: float = 0.55
+    yawn_sec: float = 1.2
+    perclos_threshold: float = 0.15
+    yaw_limit: float = 25.0
+    pitch_limit: float = 18.0
+    camera_index: int = 0
+    resolution: str = "1280x720"
+    video_source: str = "webcam"
+    mirror_mode: int = 0
+    buzzer_enabled: int = 1
+    updated_at: str | None = None
+
+
+class SystemStatusResponse(BaseModel):
+    status: str
+    camera_active: bool
+    active_clients: int
+    device: str
+    model: str
+    resolution: str
+    fps: float
+    latency_ms: float
+    driver_state: str
+    driver_detected: bool
+
+
+class EventItemResponse(BaseModel):
+    id: int
+    timestamp: str
+    event_type: str
+    severity: str
+    reason: str
+    video_clip_path: str | None = None
+    snapshot_path: str | None = None
+    metrics_json: str | None = None
+    metrics: dict[str, Any] = {}
+    telemetry_series: list[dict[str, Any]] = []
 
 
 class CalibrationRequest(BaseModel):
@@ -170,60 +213,73 @@ class CalibrationRequest(BaseModel):
     baseline_pitch: float
 
 
+class CalibrationApplyResponse(BaseModel):
+    status: str
+    profile_id: int
+    active_thresholds: dict[str, float]
+
+
 class CameraSourceRequest(BaseModel):
-    source: str  # "0", "1", or path to MP4 video
+    source: str
+
+
+class CameraActionResponse(BaseModel):
+    status: str
+    source: str | None = None
+    new_source: str | None = None
 
 
 # --- REST API Endpoints ---
 
-@app.get("/health")
-@app.get("/api/system/status")
-def get_system_status():
+@app.get("/health", response_model=SystemStatusResponse)
+@app.get("/api/system/status", response_model=SystemStatusResponse)
+def get_system_status() -> SystemStatusResponse:
     is_active = camera_stream is not None and camera_stream.is_running
-    return {
-        "status": "online",
-        "camera_active": is_active,
-        "active_clients": active_clients,
-        "device": "CPU",
-        "model": "YOLOv11n-Pose (2.9M params)",
-        "resolution": "640x480",
-        "fps": global_stats["fps"] if is_active else 0.0,
-        "latency_ms": global_stats["latency_ms"] if is_active else 0.0,
-        "driver_state": global_stats["last_state"],
-        "driver_detected": global_stats["driver_detected"],
-    }
+    return SystemStatusResponse(
+        status="online",
+        camera_active=is_active,
+        active_clients=active_clients,
+        device="CPU",
+        model="YOLOv11n-Pose (2.9M params)",
+        resolution="640x480",
+        fps=global_stats["fps"] if is_active else 0.0,
+        latency_ms=global_stats["latency_ms"] if is_active else 0.0,
+        driver_state=global_stats["last_state"],
+        driver_detected=global_stats["driver_detected"],
+    )
 
 
-@app.post("/api/camera/start")
-def api_camera_start():
+@app.post("/api/camera/start", response_model=CameraActionResponse)
+def api_camera_start() -> CameraActionResponse:
     start_camera()
-    return {"status": "started", "source": str(camera_source)}
+    return CameraActionResponse(status="started", source=str(camera_source))
 
 
-@app.post("/api/camera/stop")
-def api_camera_stop():
+@app.post("/api/camera/stop", response_model=CameraActionResponse)
+def api_camera_stop() -> CameraActionResponse:
     stop_camera()
-    return {"status": "stopped"}
+    return CameraActionResponse(status="stopped")
 
 
-@app.post("/api/camera/source")
-def switch_camera_source(req: CameraSourceRequest):
+@app.post("/api/camera/source", response_model=CameraActionResponse)
+def switch_camera_source(req: CameraSourceRequest) -> CameraActionResponse:
     global camera_source
     was_running = camera_stream is not None
     camera_source = int(req.source) if req.source.isdigit() else req.source
     stop_camera()
     if was_running:
         start_camera()
-    return {"status": "success", "new_source": str(camera_source)}
+    return CameraActionResponse(status="success", new_source=str(camera_source))
 
 
-@app.get("/api/settings")
-def get_settings():
-    return db.get_settings()
+@app.get("/api/settings", response_model=SettingsResponse)
+def get_settings() -> SettingsResponse:
+    data = db.get_settings()
+    return SettingsResponse(**data) if data else SettingsResponse()
 
 
-@app.put("/api/settings")
-def update_settings(payload: SettingsUpdate):
+@app.put("/api/settings", response_model=SettingsResponse)
+def update_settings(payload: SettingsUpdate) -> SettingsResponse:
     updates = payload.model_dump(exclude_unset=True)
     updated = db.update_settings(updates)
     if fsm:
@@ -239,24 +295,28 @@ def update_settings(payload: SettingsUpdate):
         for key, attr in mapping.items():
             if key in updates:
                 setattr(fsm, attr, updates[key])
-    return updated
+    return SettingsResponse(**updated) if updated else SettingsResponse()
 
 
-@app.get("/api/events")
-def list_events(limit: int = 50, offset: int = 0):
-    return db.get_events(limit=limit, offset=offset)
+@app.get("/api/events", response_model=list[EventItemResponse])
+def list_events(
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0
+) -> list[EventItemResponse]:
+    events = db.get_events(limit=limit, offset=offset)
+    return [EventItemResponse(**ev) for ev in events]
 
 
-@app.get("/api/events/{event_id}")
-def get_event(event_id: int):
+@app.get("/api/events/{event_id}", response_model=EventItemResponse)
+def get_event(event_id: int) -> EventItemResponse:
     event = db.get_event_by_id(event_id)
     if not event:
-        raise HTTPException(status_code=404, detail="Event not found")
-    return event
+        raise HTTPException(status_code=404, detail=f"Hồ sơ sự kiện #{event_id} không tồn tại")
+    return EventItemResponse(**event)
 
 
-@app.post("/api/calibration/apply")
-def apply_calibration(req: CalibrationRequest):
+@app.post("/api/calibration/apply", response_model=CalibrationApplyResponse)
+def apply_calibration(req: CalibrationRequest) -> CalibrationApplyResponse:
     profile_id = db.save_calibration_profile(
         name=req.profile_name,
         ear=req.baseline_ear,
@@ -268,23 +328,23 @@ def apply_calibration(req: CalibrationRequest):
     if fsm:
         fsm.ear_threshold = round(req.baseline_ear * 0.70, 3)
         fsm.yawn_mar_threshold = round(req.baseline_mar * 2.8, 3)
-    return {
-        "status": "success",
-        "profile_id": profile_id,
-        "active_thresholds": {
+    return CalibrationApplyResponse(
+        status="success",
+        profile_id=profile_id,
+        active_thresholds={
             "ear_threshold": fsm.ear_threshold if fsm else 0.22,
             "yawn_mar_threshold": fsm.yawn_mar_threshold if fsm else 0.55,
         },
-    }
+    )
 
 
 # --- Inference pipeline (runs in worker thread so the event loop stays responsive) ---
 
-def _norm_box(box, w: int, h: int) -> List[float]:
+def _norm_box(box, w: int, h: int) -> list[float]:
     return [round(box[0] / w, 4), round(box[1] / h, 4), round(box[2] / w, 4), round(box[3] / h, 4)]
 
 
-def process_frame(frame: np.ndarray) -> Dict[str, Any]:
+def process_frame(frame: np.ndarray) -> dict[str, Any]:
     """Run YOLO-Pose + DMS + OMS + FSM on one frame. Returns telemetry + raw values."""
     height, width = frame.shape[:2]
 
@@ -308,9 +368,9 @@ def process_frame(frame: np.ndarray) -> Dict[str, Any]:
     ear, mar, perclos = 0.0, 0.0, 0.0
     yaw = pitch = roll = 0.0
     gaze_status = "Mất dấu khuôn mặt"
-    landmarks50: List[List[float]] = []
+    landmarks50: list[list[float]] = []
     phone_detected = bool(driver_occ["phoneDetected"]) if driver_occ else False
-    phones_bbox: List[List[float]] = []
+    phones_bbox: list[list[float]] = []
 
     # Run high-precision DMS via MediaPipe FaceLandmarker (EAR, MAR, Head Pose, 50 Landmarks)
     dms_res = landmarks_synth.process_frame(
@@ -396,7 +456,7 @@ def process_frame(frame: np.ndarray) -> Dict[str, Any]:
     }
 
 
-def record_event(fsm_res: Dict[str, Any], raw: Dict[str, Any], frame: np.ndarray, cam: CameraStream):
+def record_event(fsm_res: dict[str, Any], raw: dict[str, Any], frame: np.ndarray, cam: CameraStream):
     event_name = fsm_res["event_type"]
     ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
     clip_filename = f"{event_name}_{ts_str}.mp4"
@@ -418,7 +478,7 @@ def record_event(fsm_res: Dict[str, Any], raw: Dict[str, Any], frame: np.ndarray
     print(f"[CabinGuard AI] Logged Event: {event_name} -> {clip_filename}", flush=True)
 
 
-def encode_jpeg(frame: np.ndarray) -> Optional[str]:
+def encode_jpeg(frame: np.ndarray) -> str | None:
     ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), STREAM_JPEG_QUALITY])
     if not ok:
         return None

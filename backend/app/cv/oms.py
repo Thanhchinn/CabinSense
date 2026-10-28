@@ -8,7 +8,7 @@ Analyzes YOLOv11-Pose 17 COCO Keypoints for multi-occupant tracking:
 """
 
 import math
-from typing import List, Dict, Any, Tuple, Optional
+from typing import Any
 import numpy as np
 
 COCO_KEYPOINTS = [
@@ -19,7 +19,7 @@ COCO_KEYPOINTS = [
 ]
 
 
-def dist_2d(p1: Tuple[float, float], p2: Tuple[float, float]) -> float:
+def dist_2d(p1: tuple[float, float], p2: tuple[float, float]) -> float:
     return math.hypot(p1[0] - p2[0], p1[1] - p2[1])
 
 
@@ -37,11 +37,11 @@ class OccupantAnalyzer:
 
     def analyze_persons(
         self,
-        raw_detections: List[Dict[str, Any]],
+        raw_detections: list[dict[str, Any]],
         frame_width: int,
         frame_height: int,
         primary_is_driver: bool = True
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """
         raw_detections: list of dicts with:
           - 'bbox': [x1, y1, x2, y2] (pixel coordinates)
@@ -107,7 +107,7 @@ class OccupantAnalyzer:
     def _assign_role(
         self,
         sort_rank: int,
-        bbox: List[float],
+        bbox: list[float],
         width: int,
         height: int,
         primary_is_driver: bool
@@ -139,7 +139,7 @@ class OccupantAnalyzer:
             else:
                 return "rear_center"
 
-    def _detect_phone_usage(self, kpts: np.ndarray) -> Tuple[bool, float]:
+    def _detect_phone_usage(self, kpts: np.ndarray) -> tuple[bool, float]:
         """
         Biomechanical phone detection based on keypoint geometry:
         1. Hand-to-Ear gesture: wrist close to ear & above elbow

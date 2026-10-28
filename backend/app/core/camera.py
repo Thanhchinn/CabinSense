@@ -11,7 +11,6 @@ import time
 import threading
 import numpy as np
 from collections import deque
-from typing import Optional, Tuple
 
 
 class CircularVideoBuffer:
@@ -65,7 +64,7 @@ class CameraStream:
         self.fps = fps
         self.source_type = "webcam" if isinstance(src, int) else "video"
 
-        self.cap: Optional[cv2.VideoCapture] = None
+        self.cap: cv2.VideoCapture | None = None
         self._init_capture()
 
         # Ring buffer holding at most 2 latest frames
@@ -77,7 +76,7 @@ class CameraStream:
 
         self.frame_idx = 0
         self.running = False
-        self.thread: Optional[threading.Thread] = None
+        self.thread: threading.Thread | None = None
         self.synthetic_mode = False
 
     def _init_capture(self):
@@ -175,7 +174,7 @@ class CameraStream:
             # Cap grabbing loop at ~30-35 Hz
             time.sleep(0.02)
 
-    def read(self) -> Optional[FrameData]:
+    def read(self) -> FrameData | None:
         """Reads the newest available frame data."""
         with self.buffer_lock:
             if not self.ring_buffer:

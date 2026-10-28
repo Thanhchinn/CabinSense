@@ -16,7 +16,7 @@ Implements Euro NCAP 2024-2026 & CabinGuard AI safety logic:
 """
 
 import time
-from typing import Dict, Any, Optional, Tuple
+from typing import Any
 
 
 class SafetyFSM:
@@ -47,15 +47,15 @@ class SafetyFSM:
         self.cooldown_duration = cooldown_duration
 
         # Continuous condition timers (timestamp when condition started)
-        self.eyes_closed_start: Optional[float] = None
-        self.yawn_start: Optional[float] = None
-        self.distraction_start: Optional[float] = None
-        self.phone_start: Optional[float] = None
-        self.no_face_start: Optional[float] = None
+        self.eyes_closed_start: float | None = None
+        self.yawn_start: float | None = None
+        self.distraction_start: float | None = None
+        self.phone_start: float | None = None
+        self.no_face_start: float | None = None
 
         # Event cooldown
         self.last_event_time: float = 0.0
-        self.last_event_type: Optional[str] = None
+        self.last_event_type: str | None = None
 
         # Current state
         self.current_state = "SAFE"
@@ -72,7 +72,7 @@ class SafetyFSM:
         perclos: float,
         phone_detected: bool,
         unbelted: bool = False
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Updates state and returns state decision with triggers.
         """
@@ -186,9 +186,9 @@ class SafetyFSM:
         self,
         now: float,
         should_record: bool,
-        event_type: Optional[str] = None,
+        event_type: str | None = None,
         severity: str = "LOW"
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         can_trigger = False
         if should_record and event_type:
             # Check cooldown so we don't save duplicate events every frame

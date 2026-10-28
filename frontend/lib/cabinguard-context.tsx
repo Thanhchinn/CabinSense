@@ -6,7 +6,9 @@ import {
   type SystemSettings,
   type BackendEngine,
   type SafetyEventRecord,
+  type SimulationScenario,
 } from './cabinguard-logic';
+import { apiClient } from './api-client';
 
 export const INITIAL_EVENTS: SafetyEventRecord[] = [
   {
@@ -234,6 +236,8 @@ interface CabinGuardContextValue {
   saveCalibrationProfile: (profile: CalibrationProfile) => void;
   backendConnectionState: 'online' | 'checking' | 'offline_demo';
   setBackendConnectionState: (state: 'online' | 'checking' | 'offline_demo') => void;
+  systemStatus: import('./api-client').SystemStatus | null;
+  checkBackendConnection: () => Promise<void>;
 }
 
 const DEFAULT_CALIBRATION: CalibrationProfile = {
@@ -247,29 +251,150 @@ const DEFAULT_CALIBRATION: CalibrationProfile = {
   calibratedAt: '25/10/2026 21:00',
 };
 
+function getInitialSettings(): SystemSettings {
+  if (typeof window === 'undefined') return DEFAULT_SETTINGS;
+  try {
+    const saved = localStorage.getItem('cabinguard_settings');
+    if (saved) {
+      return { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_SETTINGS;
+}
+
+function getInitialCalibration(): CalibrationProfile {
+  if (typeof window === 'undefined') return DEFAULT_CALIBRATION;
+  try {
+    const saved = localStorage.getItem('cabinguard_calibration');
+    if (saved) {
+      return { ...DEFAULT_CALIBRATION, ...JSON.parse(saved) };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_CALIBRATION;
+}
+
 const CabinGuardContext = createContext<CabinGuardContextValue | undefined>(undefined);
 
 export function CabinGuardProvider({ children }: { children: React.ReactNode }) {
-  const [settings, setSettings] = useState<SystemSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<SystemSettings>(getInitialSettings);
   const [activeBackend, setActiveBackendState] = useState<BackendEngine>('TensorRT FP16');
   const [events, setEvents] = useState<SafetyEventRecord[]>(INITIAL_EVENTS);
-  const [calibrationProfile, setCalibrationProfile] = useState<CalibrationProfile>(DEFAULT_CALIBRATION);
-  const [backendConnectionState, setBackendConnectionState] = useState<'online' | 'checking' | 'offline_demo'>('online');
+  const [calibrationProfile, setCalibrationProfile] = useState<CalibrationProfile>(getInitialCalibration);
+  const [backendConnectionState, setBackendConnectionState] = useState<'online' | 'checking' | 'offline_demo'>('checking');
+  const [systemStatus, setSystemStatus] = useState<import('./api-client').SystemStatus | null>(null);
 
-  useEffect(() => {
+  const checkBackendConnection = async () => {
+    setBackendConnectionState('checking');
     try {
-      const savedSettings = localStorage.getItem('cabinguard_settings');
-      if (savedSettings) {
-        const parsed = JSON.parse(savedSettings);
-        setSettings((prev) => ({ ...prev, ...parsed }));
-      }
-      const savedProfile = localStorage.getItem('cabinguard_calibration');
-      if (savedProfile) {
-        setCalibrationProfile(JSON.parse(savedProfile));
+      const status = await apiClient.getSystemStatus();
+      setSystemStatus(status);
+      setBackendConnectionState('online');
+      const remote = await apiClient.getSettings().catch(() => null);
+      if (remote) {
+        setSettings((prev) => ({
+          ...prev,
+          earThreshold: remote.ear_threshold,
+          microsleepDuration: remote.microsleep_sec,
+          marThreshold: remote.yawn_mar_threshold,
+          yawnDuration: remote.yawn_sec,
+          perclosThreshold: remote.perclos_threshold,
+          yawLimit: remote.yaw_limit,
+          pitchLimit: remote.pitch_limit,
+        }));
       }
     } catch {
-      // Ignore storage errors
+      setSystemStatus(null);
+      setBackendConnectionState('offline_demo');
     }
+  };
+
+  useEffect(() => {
+    let isMounted = true;
+
+    // Initial check
+    checkBackendConnection();
+
+    // Background health check polling every 10s
+    const pollTimer = setInterval(() => {
+      if (!isMounted) return;
+      apiClient
+        .getSystemStatus()
+        .then((status) => {
+          if (!isMounted) return;
+          setSystemStatus(status);
+          setBackendConnectionState('online');
+        })
+        .catch(() => {
+          if (!isMounted) return;
+          setSystemStatus(null);
+          setBackendConnectionState('offline_demo');
+        });
+    }, 10000);
+
+    // Hydrate any live recorded safety events from database
+    apiClient
+      .getEvents(30, 0)
+      .then((backendEvents) => {
+        if (isMounted && backendEvents && backendEvents.length > 0) {
+          const mapped: SafetyEventRecord[] = backendEvents.map((be) => {
+            const behavior: SafetyEventRecord['behavior'] =
+              be.event_type === 'MICROSLEEP'
+                ? 'Vi giấc ngủ'
+                : be.event_type === 'YAWN'
+                ? 'Ngáp'
+                : be.event_type === 'PHONE_USE'
+                ? 'Dùng điện thoại'
+                : be.event_type === 'UNBELTED'
+                ? 'Không cài dây an toàn'
+                : 'Rời mắt khỏi đường';
+
+            const scenarioType: SimulationScenario =
+              be.event_type === 'MICROSLEEP'
+                ? 'drowsy'
+                : be.event_type === 'YAWN'
+                ? 'yawning'
+                : be.event_type === 'PHONE_USE'
+                ? 'phone'
+                : be.event_type === 'UNBELTED'
+                ? 'unbelted'
+                : 'distracted';
+
+            return {
+              id: `EVT-${be.id.toString().padStart(4, '0')}`,
+              timestamp: be.timestamp.includes('T') ? be.timestamp.split('T')[1].slice(0, 8) : be.timestamp,
+              dateStr: be.timestamp.includes('T') ? be.timestamp.split('T')[0] : '2026-10-27',
+              behavior,
+              severity: be.severity === 'HIGH' ? 'DANGER' : 'WARN',
+              source: 'Webcam Live',
+              backend: 'PyTorch FP32',
+              ear: Number(be.metrics?.ear ?? 0.22),
+              mar: Number(be.metrics?.mar ?? 0.18),
+              perclos: Number(be.metrics?.perclos ?? 0.05),
+              yaw: Number(be.metrics?.yaw ?? 0.0),
+              pitch: Number(be.metrics?.pitch ?? 0.0),
+              roll: Number(be.metrics?.roll ?? 0.0),
+              durationSec: 2.0,
+              occupantCount: Number(be.metrics?.occupants_count ?? 1),
+              seatbeltStatus: 'Đã thắt',
+              metricsSummary: be.reason,
+              scenarioType,
+            };
+          });
+          setEvents((prev) => [...mapped, ...prev]);
+        }
+      })
+      .catch(() => {
+        // Retain initial events if backend is not yet populated
+      });
+
+    return () => {
+      isMounted = false;
+      clearInterval(pollTimer);
+    };
   }, []);
 
   const updateSettings = (newSettings: SystemSettings) => {
@@ -280,6 +405,18 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
     } catch {
       // Ignore
     }
+    // Asynchronously sync to backend FSM
+    apiClient
+      .updateSettings({
+        ear_threshold: newSettings.earThreshold,
+        microsleep_sec: newSettings.microsleepDuration,
+        yawn_mar_threshold: newSettings.marThreshold,
+        yawn_sec: newSettings.yawnDuration,
+        perclos_threshold: newSettings.perclosThreshold,
+        yaw_limit: newSettings.yawLimit,
+        pitch_limit: newSettings.pitchLimit,
+      })
+      .catch(() => {});
   };
 
   const resetSettings = () => {
@@ -289,6 +426,17 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
     } catch {
       // Ignore
     }
+    apiClient
+      .updateSettings({
+        ear_threshold: DEFAULT_SETTINGS.earThreshold,
+        microsleep_sec: DEFAULT_SETTINGS.microsleepDuration,
+        yawn_mar_threshold: DEFAULT_SETTINGS.marThreshold,
+        yawn_sec: DEFAULT_SETTINGS.yawnDuration,
+        perclos_threshold: DEFAULT_SETTINGS.perclosThreshold,
+        yaw_limit: DEFAULT_SETTINGS.yawLimit,
+        pitch_limit: DEFAULT_SETTINGS.pitchLimit,
+      })
+      .catch(() => {});
   };
 
   const setActiveBackend = (b: BackendEngine) => {
@@ -313,6 +461,16 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
     } catch {
       // Ignore
     }
+    // Sync calibration baseline to FastAPI
+    apiClient
+      .applyCalibration({
+        profile_name: profile.driverName,
+        baseline_ear: profile.earBaseline,
+        baseline_mar: profile.marBaseline,
+        baseline_yaw: profile.yawBaseline,
+        baseline_pitch: profile.pitchBaseline,
+      })
+      .catch(() => {});
   };
 
   return (
@@ -329,6 +487,8 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
         saveCalibrationProfile,
         backendConnectionState,
         setBackendConnectionState,
+        systemStatus,
+        checkBackendConnection,
       }}
     >
       {children}

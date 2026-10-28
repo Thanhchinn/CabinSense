@@ -14,7 +14,7 @@ import math
 import cv2
 import numpy as np
 from collections import deque
-from typing import List, Tuple, Dict, Any, Optional
+from typing import Any
 
 import mediapipe as mp
 
@@ -59,18 +59,18 @@ LANDMARKS_50_INDICES = (
 )
 
 
-def dist_2d(p1: Tuple[float, float], p2: Tuple[float, float]) -> float:
+def dist_2d(p1: tuple[float, float], p2: tuple[float, float]) -> float:
     return math.hypot(p1[0] - p2[0], p1[1] - p2[1])
 
 
 def solve_head_pose_pnp(
-    image_pts_6: List[Tuple[float, float]],
+    image_pts_6: list[tuple[float, float]],
     frame_width: int = 640,
     frame_height: int = 480,
     calib_yaw_zero: float = 0.0,
     calib_pitch_zero: float = 0.0,
     calib_roll_zero: float = 0.0,
-) -> Tuple[float, float, float]:
+) -> tuple[float, float, float]:
     """
     Solves Perspective-n-Point to return (Yaw, Pitch, Roll) in degrees using RQ decomposition.
     """
@@ -139,7 +139,7 @@ class EmaFilter:
     """Exponential Moving Average filter for smoothing biometrics."""
     def __init__(self, alpha: float = 0.5):
         self.alpha = alpha
-        self.value: Optional[float] = None
+        self.value: float | None = None
 
     def update(self, new_val: float) -> float:
         if self.value is None:
@@ -194,8 +194,8 @@ class FacialLandmarksSynthesizer:
         frame: np.ndarray,
         t_now: float,
         ear_thresh: float = 0.22,
-        calib_zeros: Tuple[float, float, float] = (0.0, 0.0, 0.0)
-    ) -> Dict[str, Any]:
+        calib_zeros: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    ) -> dict[str, Any]:
         """
         Processes camera image and computes real biometrics (EAR, MAR, 3D Pose, 50 Landmarks).
         """
@@ -210,7 +210,7 @@ class FacialLandmarksSynthesizer:
                 if res.face_landmarks and len(res.face_landmarks) > 0:
                     lms = res.face_landmarks[0]
 
-                    def px(idx: int) -> Tuple[float, float]:
+                    def px(idx: int) -> tuple[float, float]:
                         return (lms[idx].x * w_frame, lms[idx].y * h_frame)
 
                     def dist_lms(i1: int, i2: int) -> float:
@@ -336,12 +336,12 @@ class FacialLandmarksSynthesizer:
     # Backward compatibility method
     def process(
         self,
-        head_kpts_5: List[Tuple[float, float, float]],
-        frame_shape: Tuple[int, int],
+        head_kpts_5: list[tuple[float, float, float]],
+        frame_shape: tuple[int, int],
         t_now: float,
         ear_thresh: float = 0.22,
-        calib_zeros: Tuple[float, float, float] = (0.0, 0.0, 0.0),
-    ) -> Dict[str, Any]:
+        calib_zeros: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    ) -> dict[str, Any]:
         """Deprecated compatibility method."""
         return {
             "face_detected": True,

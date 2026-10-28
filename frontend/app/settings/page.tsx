@@ -89,7 +89,7 @@ export default function SettingsPage() {
           {/* Left Column (3/12 = 25%): 4 Config Categories */}
           <nav
             aria-label="Phân nhóm cấu hình"
-            className="lg:col-span-3 bg-[#111827] border border-[#1F2937] rounded-[8px] p-3 flex lg:flex-col gap-2 overflow-x-auto"
+            className="lg:col-span-3 bg-[#111827] border border-[#1F2937] rounded-xl p-3 flex lg:flex-col gap-1.5 overflow-x-auto shadow-xs"
           >
             {CATEGORIES.map((cat) => {
               const Icon = cat.icon;
@@ -99,10 +99,10 @@ export default function SettingsPage() {
                   key={cat.id}
                   type="button"
                   onClick={() => setActiveCategory(cat.id)}
-                  className={`px-3.5 py-3 rounded-[6px] text-left text-xs sm:text-sm font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap lg:whitespace-normal ${
+                  className={`px-3.5 py-3 rounded-lg text-left text-xs sm:text-sm font-medium flex items-center gap-2.5 transition-all whitespace-nowrap lg:whitespace-normal ${
                     active
-                      ? 'bg-[#1E293B] text-[#06B6D4] border border-[#06B6D4]'
-                      : 'text-[#9CA3AF] hover:text-[#F9FAFB] hover:bg-[#1E293B]/50 border border-transparent'
+                      ? 'bg-[#1E293B] text-[#06B6D4] font-semibold ring-1 ring-[#06B6D4]/30'
+                      : 'text-[#9CA3AF] hover:text-[#F9FAFB] hover:bg-[#1E293B]/50'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -113,7 +113,7 @@ export default function SettingsPage() {
           </nav>
 
           {/* Center Column (6/12 = 50%): Interactive Sliders + Monospace Inputs */}
-          <div className="lg:col-span-6 bg-[#111827] border border-[#1F2937] rounded-[8px] p-5 space-y-5">
+          <div className="lg:col-span-6 bg-[#111827] border border-[#1F2937] rounded-xl p-6 space-y-5 shadow-xs">
             {activeCategory === 'dms' && (
               <div className="space-y-5">
                 <h2 className="text-base font-semibold uppercase tracking-wider text-[#F9FAFB] border-b border-[#1F2937] pb-2.5">
@@ -498,8 +498,8 @@ export default function SettingsPage() {
           </div>
 
           {/* Right Column (3/12 = 25%): Euro NCAP Comparison Card & Save/Reset */}
-          <div className="lg:col-span-3 bg-[#111827] border border-[#1F2937] rounded-[8px] p-5 space-y-4">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-[#F9FAFB] border-b border-[#1F2937] pb-2.5">
+          <div className="lg:col-span-3 bg-[#111827] border border-[#1F2937] rounded-xl p-5 space-y-4 shadow-xs">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#9CA3AF] border-b border-[#1F2937] pb-2.5">
               Đối Chiếu Chuẩn Euro NCAP
             </h2>
 
@@ -511,7 +511,7 @@ export default function SettingsPage() {
                   <th className="py-2 text-right">Chuẩn</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1F2937]">
+              <tbody className="divide-y divide-[#1F2937]/70">
                 <tr>
                   <td className="py-2.5 font-sans text-[#9CA3AF]">EAR nhắm</td>
                   <td className="py-2.5 text-right text-[#06B6D4] font-bold">
@@ -560,7 +560,7 @@ export default function SettingsPage() {
             </table>
 
             {validationWarnings.length > 0 && (
-              <div className="p-3 rounded bg-[#F59E0B]/15 border border-[#F59E0B]/50 text-xs text-[#F59E0B] space-y-1">
+              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-400 space-y-1">
                 {validationWarnings.map((w, i) => (
                   <p key={i}>{w}</p>
                 ))}
@@ -568,8 +568,8 @@ export default function SettingsPage() {
             )}
 
             {saveMessage && (
-              <div className="p-3 rounded bg-[#10B981]/15 border border-[#10B981]/50 text-xs text-[#10B981] flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <div className="p-3.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-400 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
                 <span>{saveMessage}</span>
               </div>
             )}
@@ -578,7 +578,7 @@ export default function SettingsPage() {
               <button
                 type="button"
                 onClick={handleSave}
-                className={`w-full h-9 px-4 rounded-[6px] font-bold text-xs flex items-center justify-center gap-2 transition-colors ${
+                className={`w-full h-10 px-4 rounded-lg font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-xs ${
                   isDirty
                     ? 'bg-[#06B6D4] hover:bg-[#06B6D4]/90 text-[#0B0F19]'
                     : 'bg-[#06B6D4]/40 text-[#0B0F19] hover:bg-[#06B6D4]/70'
@@ -591,7 +591,7 @@ export default function SettingsPage() {
               <button
                 type="button"
                 onClick={handleRestoreDefaults}
-                className="w-full h-9 px-4 rounded-[6px] bg-[#0B0F19] hover:bg-[#1E293B] text-[#9CA3AF] hover:text-[#F9FAFB] border border-[#334155] font-medium text-xs flex items-center justify-center gap-2 transition-colors"
+                className="w-full h-9 px-4 rounded-lg bg-[#0B0F19] hover:bg-[#1E293B] text-[#9CA3AF] hover:text-[#F9FAFB] border border-[#334155] font-medium text-xs flex items-center justify-center gap-2 transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Khôi Phục Mặc Định</span>
