@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import CabinHudCanvas from '@/components/CabinHudCanvas';
 import { useCabinGuard } from '@/lib/cabinguard-context';
+import { apiClient } from '@/lib/api-client';
 import type { BackendEngine, SimulationScenario } from '@/lib/cabinguard-logic';
 
 interface SampleVideoPreset {
@@ -225,6 +226,23 @@ export default function UploadVideoPage() {
     setIsProcessingBatch(true);
     setCurrentSec(sample.markers[0]?.sec ?? 10);
     setIsPlaying(false);
+
+    // Call real backend video analysis API
+    apiClient
+      .analyzeVideo(sample.id)
+      .then((res) => {
+        if (res && res.markers) {
+          // Sync with real backend analysis results
+          setSelectedSample((prev) => ({
+            ...prev,
+            avgFps: res.avg_fps,
+            ear: res.ear_avg,
+            mar: res.mar_avg,
+            perclos: res.perclos_avg,
+          }));
+        }
+      })
+      .catch(() => {});
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {

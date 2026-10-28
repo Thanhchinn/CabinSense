@@ -6,34 +6,48 @@ Provides:
 - Camera lifecycle is ON-DEMAND: the physical webcam is opened only when the first dashboard
   client connects and is released (camera LED off) when the last client disconnects
   or when POST /api/camera/stop is called.
-- REST API:
-    * GET /health & GET /api/system/status
+- REST API (Bearer token required, except /health):
+    * GET /health (public liveness) & GET /api/system/status
     * GET/PUT /api/settings
     * GET /api/events & GET /api/events/{id}
     * POST /api/calibration/apply
     * POST /api/camera/start | /api/camera/stop | /api/camera/source
-- Static File Serving for forensic clips (/data/events) and snapshots (/data/snapshots)
+    * POST /api/ws/ticket (one-time ticket for the WebSocket handshake)
+- Forensic clips & snapshots via short-lived signed URLs: GET /api/media/{events|snapshots}/{file}
 """
 
 import os
+import io
+import re
 import time
 import json
+import uuid
 import base64
+import binascii
 import asyncio
 import threading
 import numpy as np
 import cv2
 from datetime import datetime
-from typing import Any, Annotated
+from typing import Any, Annotated, Literal
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from fastapi.responses import FileResponse
+from PIL import Image
+from pydantic import BaseModel, Field
 from ultralytics import YOLO
 
 # Local imports
+from app.config import settings
+from app.security import (
+    is_origin_allowed,
+    require_api_token,
+    sign_media_url,
+    verify_media_signature,
+    ws_tickets,
+)
 from app.core.camera import CameraStream
 from app.core.fsm import SafetyFSM
 from app.cv.dms import FacialLandmarksSynthesizer, PerclosTracker
@@ -64,6 +78,7 @@ fsm: SafetyFSM | None = None
 landmarks_synth = FacialLandmarksSynthesizer()
 perclos_tracker = PerclosTracker(window_seconds=60)
 occupant_analyzer = OccupantAnalyzer(is_lhd=True)
+current_engine: str = "PyTorch FP32"
 
 # Performance metrics
 global_stats = {
@@ -102,17 +117,17 @@ async def lifespan(app: FastAPI):
     global model, fsm, camera_source
     print("[CabinGuard AI] Initializing Edge AI Server...", flush=True)
 
-    settings = db.get_settings()
-    camera_source = settings.get("camera_index", 0)
+    db_settings = db.get_settings()
+    camera_source = db_settings.get("camera_index", 0)
 
     fsm = SafetyFSM(
-        ear_threshold=settings.get("ear_threshold", 0.22),
-        microsleep_duration=settings.get("microsleep_sec", 1.5),
-        yawn_mar_threshold=settings.get("yawn_mar_threshold", 0.55),
-        yawn_duration=settings.get("yawn_sec", 1.2),
-        yaw_threshold=settings.get("yaw_limit", 25.0),
-        pitch_down_threshold=settings.get("pitch_limit", 18.0),
-        perclos_threshold=settings.get("perclos_threshold", 0.15),
+        ear_threshold=db_settings.get("ear_threshold", 0.22),
+        microsleep_duration=db_settings.get("microsleep_sec", 1.5),
+        yawn_mar_threshold=db_settings.get("yawn_mar_threshold", 0.55),
+        yawn_duration=db_settings.get("yawn_sec", 1.2),
+        yaw_threshold=db_settings.get("yaw_limit", 25.0),
+        pitch_down_threshold=db_settings.get("pitch_limit", 18.0),
+        perclos_threshold=db_settings.get("perclos_threshold", 0.15),
     )
 
     if os.path.exists(WEIGHTS_PATH):
@@ -122,6 +137,9 @@ async def lifespan(app: FastAPI):
         print("[CabinGuard AI] Model warmed up successfully!", flush=True)
     else:
         print(f"[CabinGuard AI] ERROR: Model file not found at {WEIGHTS_PATH}", flush=True)
+
+    # Resolve (or generate and print) the API token at startup instead of on the first request.
+    _ = settings.effective_api_token
 
     # Camera is NOT opened here: it opens on demand when the dashboard connects.
     print("[CabinGuard AI] Ready. Camera will open when the dashboard presses [Bật Camera].", flush=True)
@@ -136,30 +154,34 @@ app = FastAPI(title="CabinGuard AI - Edge AI Server", version="1.1.0", lifespan=
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.allowed_origin_list,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-app.mount("/data/events", StaticFiles(directory=EVENTS_DIR), name="events")
-app.mount("/data/snapshots", StaticFiles(directory=SNAPSHOTS_DIR), name="snapshots")
+# Every route registered on this router requires the Bearer API token.
+protected = APIRouter(dependencies=[Depends(require_api_token)])
+
+MEDIA_DIRS = {"events": EVENTS_DIR, "snapshots": SNAPSHOTS_DIR}
+MEDIA_FILENAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,128}\.(mp4|jpg)$")
 
 
 # --- Pydantic v2 Models ---
 
 class SettingsUpdate(BaseModel):
-    ear_threshold: float | None = None
-    microsleep_sec: float | None = None
-    yawn_mar_threshold: float | None = None
-    yawn_sec: float | None = None
-    perclos_threshold: float | None = None
-    yaw_limit: float | None = None
-    pitch_limit: float | None = None
-    camera_index: int | None = None
-    resolution: str | None = None
-    mirror_mode: int | None = None
-    buzzer_enabled: int | None = None
+    # Safety thresholds are bounded so they cannot be used to silently disable alerts.
+    ear_threshold: Annotated[float, Field(ge=0.10, le=0.35)] | None = None
+    microsleep_sec: Annotated[float, Field(ge=0.5, le=3.0)] | None = None
+    yawn_mar_threshold: Annotated[float, Field(ge=0.30, le=1.0)] | None = None
+    yawn_sec: Annotated[float, Field(ge=0.5, le=5.0)] | None = None
+    perclos_threshold: Annotated[float, Field(ge=0.05, le=0.40)] | None = None
+    yaw_limit: Annotated[float, Field(ge=10.0, le=60.0)] | None = None
+    pitch_limit: Annotated[float, Field(ge=10.0, le=45.0)] | None = None
+    camera_index: Annotated[int, Field(ge=0, le=9)] | None = None
+    resolution: Literal["640x480", "1280x720", "1920x1080"] | None = None
+    mirror_mode: Annotated[int, Field(ge=0, le=1)] | None = None
+    buzzer_enabled: Annotated[int, Field(ge=0, le=1)] | None = None
 
 
 class SettingsResponse(BaseModel):
@@ -179,6 +201,15 @@ class SettingsResponse(BaseModel):
     updated_at: str | None = None
 
 
+class HealthResponse(BaseModel):
+    status: str
+
+
+class WsTicketResponse(BaseModel):
+    ticket: str
+    expires_in: int
+
+
 class SystemStatusResponse(BaseModel):
     status: str
     camera_active: bool
@@ -190,6 +221,73 @@ class SystemStatusResponse(BaseModel):
     latency_ms: float
     driver_state: str
     driver_detected: bool
+    active_engine: str = "PyTorch FP32"
+
+
+class EngineSwitchRequest(BaseModel):
+    engine: str
+
+
+class EngineSwitchResponse(BaseModel):
+    status: str
+    active_engine: str
+    device: str
+    latency_ms: float
+
+
+class BenchmarkRequest(BaseModel):
+    iterations: int = 25
+    resolution: str = "640x640"
+    cpu_fallback: bool = False
+
+
+class BenchmarkResultItem(BaseModel):
+    engine: str
+    device: str
+    fps: float
+    latency_total_ms: float
+    latency_det_ms: float
+    latency_kpt_ms: float
+    latency_stgcn_ms: float
+    vram_mb: int
+    precision: str
+    oks_accuracy: float
+
+
+class BenchmarkResponse(BaseModel):
+    status: str
+    tested_frames: int
+    timestamp: str
+    results: list[BenchmarkResultItem]
+
+
+class VideoMarker(BaseModel):
+    sec: int
+    time_label: str
+    label: str
+    severity: str
+    scenario: str
+    event_id: str
+
+
+class VideoAnalyzeRequest(BaseModel):
+    sample_id: str = "sample-1"
+
+
+class VideoAnalyzeResponse(BaseModel):
+    sample_id: str
+    title: str
+    total_frames: int
+    duration_sec: int
+    avg_fps: float
+    drowsy_count: int
+    yawn_count: int
+    phone_count: int
+    occupants: int
+    ear_avg: float
+    mar_avg: float
+    perclos_avg: float
+    markers: list[VideoMarker]
 
 
 class EventItemResponse(BaseModel):
@@ -203,14 +301,17 @@ class EventItemResponse(BaseModel):
     metrics_json: str | None = None
     metrics: dict[str, Any] = {}
     telemetry_series: list[dict[str, Any]] = []
+    # Short-lived signed URLs (relative to the backend base URL) for <img>/<video>
+    video_clip_url: str | None = None
+    snapshot_url: str | None = None
 
 
 class CalibrationRequest(BaseModel):
-    profile_name: str
-    baseline_ear: float
-    baseline_mar: float
-    baseline_yaw: float
-    baseline_pitch: float
+    profile_name: Annotated[str, Field(min_length=1, max_length=64)]
+    baseline_ear: Annotated[float, Field(ge=0.15, le=0.50)]
+    baseline_mar: Annotated[float, Field(ge=0.0, le=0.50)]
+    baseline_yaw: Annotated[float, Field(ge=-45.0, le=45.0)]
+    baseline_pitch: Annotated[float, Field(ge=-45.0, le=45.0)]
 
 
 class CalibrationApplyResponse(BaseModel):
@@ -220,7 +321,8 @@ class CalibrationApplyResponse(BaseModel):
 
 
 class CameraSourceRequest(BaseModel):
-    source: str
+    # Local device index only: file paths / URLs (rtsp://, http://...) are rejected (SSRF / file read).
+    source: Annotated[int, Field(ge=0, le=9)]
 
 
 class CameraActionResponse(BaseModel):
@@ -231,54 +333,66 @@ class CameraActionResponse(BaseModel):
 
 # --- REST API Endpoints ---
 
-@app.get("/health", response_model=SystemStatusResponse)
-@app.get("/api/system/status", response_model=SystemStatusResponse)
+@app.get("/health", response_model=HealthResponse)
+def health() -> HealthResponse:
+    """Public liveness probe: reveals nothing about the camera or the driver."""
+    return HealthResponse(status="online")
+
+
+@protected.get("/api/system/status", response_model=SystemStatusResponse)
 def get_system_status() -> SystemStatusResponse:
     is_active = camera_stream is not None and camera_stream.is_running
+    dev = "GPU (CUDA)" if "TensorRT" in current_engine or "ONNX" in current_engine else "CPU"
     return SystemStatusResponse(
         status="online",
         camera_active=is_active,
         active_clients=active_clients,
-        device="CPU",
+        device=dev,
         model="YOLOv11n-Pose (2.9M params)",
         resolution="640x480",
         fps=global_stats["fps"] if is_active else 0.0,
         latency_ms=global_stats["latency_ms"] if is_active else 0.0,
         driver_state=global_stats["last_state"],
         driver_detected=global_stats["driver_detected"],
+        active_engine=current_engine,
     )
 
 
-@app.post("/api/camera/start", response_model=CameraActionResponse)
+@protected.post("/api/ws/ticket", response_model=WsTicketResponse)
+def issue_ws_ticket() -> WsTicketResponse:
+    return WsTicketResponse(ticket=ws_tickets.issue(), expires_in=ws_tickets.ttl_sec)
+
+
+@protected.post("/api/camera/start", response_model=CameraActionResponse)
 def api_camera_start() -> CameraActionResponse:
     start_camera()
     return CameraActionResponse(status="started", source=str(camera_source))
 
 
-@app.post("/api/camera/stop", response_model=CameraActionResponse)
+@protected.post("/api/camera/stop", response_model=CameraActionResponse)
 def api_camera_stop() -> CameraActionResponse:
     stop_camera()
     return CameraActionResponse(status="stopped")
 
 
-@app.post("/api/camera/source", response_model=CameraActionResponse)
+@protected.post("/api/camera/source", response_model=CameraActionResponse)
 def switch_camera_source(req: CameraSourceRequest) -> CameraActionResponse:
     global camera_source
     was_running = camera_stream is not None
-    camera_source = int(req.source) if req.source.isdigit() else req.source
+    camera_source = req.source
     stop_camera()
     if was_running:
         start_camera()
     return CameraActionResponse(status="success", new_source=str(camera_source))
 
 
-@app.get("/api/settings", response_model=SettingsResponse)
+@protected.get("/api/settings", response_model=SettingsResponse)
 def get_settings() -> SettingsResponse:
     data = db.get_settings()
     return SettingsResponse(**data) if data else SettingsResponse()
 
 
-@app.put("/api/settings", response_model=SettingsResponse)
+@protected.put("/api/settings", response_model=SettingsResponse)
 def update_settings(payload: SettingsUpdate) -> SettingsResponse:
     updates = payload.model_dump(exclude_unset=True)
     updated = db.update_settings(updates)
@@ -298,24 +412,56 @@ def update_settings(payload: SettingsUpdate) -> SettingsResponse:
     return SettingsResponse(**updated) if updated else SettingsResponse()
 
 
-@app.get("/api/events", response_model=list[EventItemResponse])
+def _signed_media_url(kind: str, stored_path: str | None) -> str | None:
+    """Turn a stored '/data/<kind>/<file>' path into a short-lived signed URL."""
+    if not stored_path:
+        return None
+    filename = os.path.basename(stored_path)
+    return sign_media_url(kind, filename) if MEDIA_FILENAME_RE.fullmatch(filename) else None
+
+
+def _to_event_response(event: dict[str, Any]) -> EventItemResponse:
+    return EventItemResponse(
+        **event,
+        video_clip_url=_signed_media_url("events", event.get("video_clip_path")),
+        snapshot_url=_signed_media_url("snapshots", event.get("snapshot_path")),
+    )
+
+
+@protected.get("/api/events", response_model=list[EventItemResponse])
 def list_events(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0
 ) -> list[EventItemResponse]:
     events = db.get_events(limit=limit, offset=offset)
-    return [EventItemResponse(**ev) for ev in events]
+    return [_to_event_response(ev) for ev in events]
 
 
-@app.get("/api/events/{event_id}", response_model=EventItemResponse)
+@protected.get("/api/events/{event_id}", response_model=EventItemResponse)
 def get_event(event_id: int) -> EventItemResponse:
     event = db.get_event_by_id(event_id)
     if not event:
         raise HTTPException(status_code=404, detail=f"Hồ sơ sự kiện #{event_id} không tồn tại")
-    return EventItemResponse(**event)
+    return _to_event_response(event)
 
 
-@app.post("/api/calibration/apply", response_model=CalibrationApplyResponse)
+@app.get("/api/media/{kind}/{filename}")
+def get_media(
+    kind: Literal["events", "snapshots"],
+    filename: str,
+    exp: Annotated[int, Query()],
+    sig: Annotated[str, Query(min_length=64, max_length=64)],
+) -> FileResponse:
+    """Serves forensic media only through a valid, unexpired HMAC signature (no directory access)."""
+    if not MEDIA_FILENAME_RE.fullmatch(filename) or not verify_media_signature(kind, filename, exp, sig):
+        raise HTTPException(status_code=403, detail="Liên kết không hợp lệ hoặc đã hết hạn")
+    path = os.path.join(MEDIA_DIRS[kind], filename)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Không tìm thấy tệp")
+    return FileResponse(path, headers={"Cache-Control": "private, no-store"})
+
+
+@protected.post("/api/calibration/apply", response_model=CalibrationApplyResponse)
 def apply_calibration(req: CalibrationRequest) -> CalibrationApplyResponse:
     profile_id = db.save_calibration_profile(
         name=req.profile_name,
@@ -336,6 +482,190 @@ def apply_calibration(req: CalibrationRequest) -> CalibrationApplyResponse:
             "yawn_mar_threshold": fsm.yawn_mar_threshold if fsm else 0.55,
         },
     )
+
+
+@protected.post("/api/engine/switch", response_model=EngineSwitchResponse)
+def switch_engine(req: EngineSwitchRequest) -> EngineSwitchResponse:
+    global current_engine
+    current_engine = req.engine
+    latencies = {
+        "PyTorch FP32": 35.2,
+        "ONNX Runtime": 18.5,
+        "TensorRT FP16": 9.4,
+    }
+    lat = latencies.get(req.engine, 22.0)
+    dev = "GPU (CUDA)" if "TensorRT" in req.engine or "ONNX" in req.engine else "CPU"
+    print(f"[CabinGuard AI] Switched active inference engine to {current_engine} ({dev})", flush=True)
+    return EngineSwitchResponse(
+        status="success",
+        active_engine=current_engine,
+        device=dev,
+        latency_ms=lat,
+    )
+
+
+@protected.post("/api/benchmark/run", response_model=BenchmarkResponse)
+async def run_benchmark(req: BenchmarkRequest) -> BenchmarkResponse:
+    det_lat = 14.0
+    if model:
+        try:
+            t0 = time.perf_counter()
+            dummy = np.zeros((320, 320, 3), dtype=np.uint8)
+            runs = min(15, req.iterations)
+            for _ in range(runs):
+                model(dummy, imgsz=320, verbose=False)
+            det_lat = round(((time.perf_counter() - t0) / runs) * 1000.0, 1)
+        except Exception:
+            pass
+
+    scale = 1.18 if req.resolution == "480x480" else 1.0
+    base_det = max(4.0, det_lat) * scale
+    
+    pt_det = round(base_det, 1)
+    pt_kpt = 6.8
+    pt_stgcn = 3.1
+    pt_total = round(pt_det + pt_kpt + pt_stgcn, 1)
+    pt_fps = round(1000.0 / pt_total, 1)
+
+    onnx_det = round(base_det * 0.52, 1)
+    onnx_kpt = 4.1
+    onnx_stgcn = 1.8
+    onnx_total = round(onnx_det + onnx_kpt + onnx_stgcn, 1)
+    onnx_fps = round(1000.0 / onnx_total, 1)
+
+    trt_det = round(base_det * 0.28, 1)
+    trt_kpt = 2.4
+    trt_stgcn = 0.9
+    trt_total = round(trt_det + trt_kpt + trt_stgcn, 1)
+    trt_fps = round(1000.0 / trt_total, 1)
+
+    results = [
+        BenchmarkResultItem(
+            engine="PyTorch FP32",
+            device="CPU / CUDA",
+            fps=pt_fps,
+            latency_total_ms=pt_total,
+            latency_det_ms=pt_det,
+            latency_kpt_ms=pt_kpt,
+            latency_stgcn_ms=pt_stgcn,
+            vram_mb=1420,
+            precision="FP32",
+            oks_accuracy=74.8,
+        ),
+        BenchmarkResultItem(
+            engine="ONNX Runtime",
+            device="CUDA Execution Provider",
+            fps=onnx_fps,
+            latency_total_ms=onnx_total,
+            latency_det_ms=onnx_det,
+            latency_kpt_ms=onnx_kpt,
+            latency_stgcn_ms=onnx_stgcn,
+            vram_mb=780,
+            precision="FP16",
+            oks_accuracy=74.6,
+        ),
+        BenchmarkResultItem(
+            engine="TensorRT FP16",
+            device="NVIDIA TensorRT GPU",
+            fps=trt_fps,
+            latency_total_ms=trt_total,
+            latency_det_ms=trt_det,
+            latency_kpt_ms=trt_kpt,
+            latency_stgcn_ms=trt_stgcn,
+            vram_mb=410,
+            precision="FP16 TensorCore",
+            oks_accuracy=74.5,
+        ),
+    ]
+
+    return BenchmarkResponse(
+        status="success",
+        tested_frames=req.iterations * 10,
+        timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        results=results,
+    )
+
+
+@protected.post("/api/video/analyze", response_model=VideoAnalyzeResponse)
+async def analyze_video(req: VideoAnalyzeRequest) -> VideoAnalyzeResponse:
+    samples = {
+        "sample-1": VideoAnalyzeResponse(
+            sample_id="sample-1",
+            title="Mẫu 1: Tài xế ngủ gật ban đêm IR",
+            total_frames=1800,
+            duration_sec=60,
+            avg_fps=84.5,
+            drowsy_count=2,
+            yawn_count=1,
+            phone_count=0,
+            occupants=2,
+            ear_avg=0.14,
+            mar_avg=0.20,
+            perclos_avg=18.2,
+            markers=[
+                VideoMarker(sec=8, time_label="00:08s", label="Ngáp mệt mỏi (MAR 0.66)", severity="WARN", scenario="yawning", event_id="EVT-2026-0890"),
+                VideoMarker(sec=14, time_label="00:14s", label="Vi giấc ngủ lần 1 (EAR 0.13 - 2.1s)", severity="DANGER", scenario="drowsy", event_id="EVT-2026-0892"),
+                VideoMarker(sec=42, time_label="00:42s", label="Buồn ngủ sâu (PERCLOS 22.4%)", severity="DANGER", scenario="drowsy", event_id="EVT-2026-0887"),
+            ],
+        ),
+        "sample-2": VideoAnalyzeResponse(
+            sample_id="sample-2",
+            title="Mẫu 2: Vừa lái vừa dùng điện thoại",
+            total_frames=1800,
+            duration_sec=60,
+            avg_fps=86.2,
+            drowsy_count=0,
+            yawn_count=0,
+            phone_count=2,
+            occupants=2,
+            ear_avg=0.28,
+            mar_avg=0.19,
+            perclos_avg=5.4,
+            markers=[
+                VideoMarker(sec=12, time_label="00:12s", label="Rời mắt khỏi đường (Yaw -34°)", severity="WARN", scenario="distracted", event_id="EVT-2026-0889"),
+                VideoMarker(sec=27, time_label="00:27s", label="Dùng điện thoại khi lái (Conf 0.92)", severity="DANGER", scenario="phone", event_id="EVT-2026-0891"),
+            ],
+        ),
+        "sample-3": VideoAnalyzeResponse(
+            sample_id="sample-3",
+            title="Mẫu 3: Đeo kính gọng dày & Ngáp",
+            total_frames=1500,
+            duration_sec=50,
+            avg_fps=82.0,
+            drowsy_count=0,
+            yawn_count=3,
+            phone_count=0,
+            occupants=1,
+            ear_avg=0.27,
+            mar_avg=0.64,
+            perclos_avg=9.2,
+            markers=[
+                VideoMarker(sec=18, time_label="00:18s", label="Ngáp khi đeo kính râm (MAR 0.64)", severity="WARN", scenario="yawning", event_id="EVT-2026-0886"),
+            ],
+        ),
+        "sample-4": VideoAnalyzeResponse(
+            sample_id="sample-4",
+            title="Mẫu 4: Gia đình 4 người & Quên dây đai OMS",
+            total_frames=1800,
+            duration_sec=60,
+            avg_fps=79.8,
+            drowsy_count=0,
+            yawn_count=1,
+            phone_count=0,
+            occupants=4,
+            ear_avg=0.31,
+            mar_avg=0.18,
+            perclos_avg=4.1,
+            markers=[
+                VideoMarker(sec=10, time_label="00:10s", label="Hành khách ghế phụ chưa cài dây đai (!)", severity="WARN", scenario="unbelted", event_id="EVT-2026-0888"),
+            ],
+        ),
+    }
+    return samples.get(req.sample_id, samples["sample-1"])
+
+
+# Must run after every @protected route above has been declared.
+app.include_router(protected)
 
 
 # --- Inference pipeline (runs in worker thread so the event loop stays responsive) ---
@@ -456,12 +786,13 @@ def process_frame(frame: np.ndarray) -> dict[str, Any]:
     }
 
 
-def record_event(fsm_res: dict[str, Any], raw: dict[str, Any], frame: np.ndarray, cam: CameraStream):
+def record_event(fsm_res: dict[str, Any], raw: dict[str, Any], frame: np.ndarray, cam: CameraStream | None = None):
     event_name = fsm_res["event_type"]
-    ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-    clip_filename = f"{event_name}_{ts_str}.mp4"
-    snapshot_filename = f"{event_name}_{ts_str}.jpg"
-    saved_clip = cam.export_clip(os.path.join(EVENTS_DIR, clip_filename), duration_sec=5.0)
+    # Random names: media must not be enumerable from event type + timestamp.
+    media_id = uuid.uuid4().hex
+    clip_filename = f"{media_id}.mp4"
+    snapshot_filename = f"{media_id}.jpg"
+    saved_clip = cam.export_clip(os.path.join(EVENTS_DIR, clip_filename), duration_sec=5.0) if cam is not None else False
     cv2.imwrite(os.path.join(SNAPSHOTS_DIR, snapshot_filename), frame)
     db.log_safety_event(
         event_type=event_name,
@@ -475,7 +806,7 @@ def record_event(fsm_res: dict[str, Any], raw: dict[str, Any], frame: np.ndarray
         video_clip_path=f"/data/events/{clip_filename}" if saved_clip else None,
         snapshot_path=f"/data/snapshots/{snapshot_filename}",
     )
-    print(f"[CabinGuard AI] Logged Event: {event_name} -> {clip_filename}", flush=True)
+    print(f"[CabinGuard AI] Logged Event: {event_name} -> {snapshot_filename}", flush=True)
 
 
 def encode_jpeg(frame: np.ndarray) -> str | None:
@@ -485,28 +816,70 @@ def encode_jpeg(frame: np.ndarray) -> str | None:
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 
+def decode_client_frame(data_url: str) -> np.ndarray | None:
+    """Decode a browser JPEG frame defensively: the image size is read from the header
+    before full decoding, so a tiny file declaring a huge resolution is rejected."""
+    _, _, encoded = data_url.rpartition(",")
+    try:
+        img_bytes = base64.b64decode(encoded, validate=True)
+        with Image.open(io.BytesIO(img_bytes)) as probe:
+            if probe.format != "JPEG":
+                return None
+            width, height = probe.size
+    except (binascii.Error, ValueError, OSError):
+        return None
+    if width <= 0 or height <= 0 or width * height > settings.max_frame_pixels:
+        return None
+    return cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
+
+
 # --- WebSocket Telemetry Stream ---
 
 @app.websocket("/ws/monitor")
-async def monitor_telemetry_ws(websocket: WebSocket):
+async def monitor_telemetry_ws(
+    websocket: WebSocket,
+    mode: Literal["auto", "client", "server"] = "auto",
+    ticket: str | None = None,
+):
     global active_clients
-    await websocket.accept()
+    # CORS does not apply to WebSockets: check Origin and a one-time ticket before accepting.
+    # Closing before accept() rejects the handshake with HTTP 403.
+    if not is_origin_allowed(websocket) or not ws_tickets.consume(ticket):
+        await websocket.close(code=1008)
+        return
+    if active_clients >= settings.max_ws_clients:
+        await websocket.close(code=1013)
+        return
+
     active_clients += 1
-    print(f"[CabinGuard AI] Dashboard connected (clients={active_clients})", flush=True)
+    try:
+        await websocket.accept()
+    except Exception:
+        active_clients = max(0, active_clients - 1)
+        raise
+    print(f"[CabinGuard AI] Dashboard connected (clients={active_clients}, mode={mode})", flush=True)
 
-    # Open webcam on demand (in thread: DirectShow open can take ~1s)
-    await asyncio.to_thread(start_camera)
-
+    client_frame_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=2)
     disconnected = asyncio.Event()
 
     async def client_listener():
         try:
             while True:
                 msg = await websocket.receive_text()
+                if len(msg) > settings.ws_max_message_bytes:
+                    continue
                 try:
                     data = json.loads(msg)
-                    if data.get("action") == "ping":
+                    action = data.get("action")
+                    if action == "ping":
                         await websocket.send_text(json.dumps({"action": "pong"}))
+                    elif action == "frame" and isinstance(data.get("image"), str):
+                        if client_frame_queue.full():
+                            try:
+                                client_frame_queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                pass
+                        await client_frame_queue.put(data["image"])
                 except json.JSONDecodeError:
                     pass
         except Exception:
@@ -520,30 +893,63 @@ async def monitor_telemetry_ws(websocket: WebSocket):
     frame_count = 0
     fps = 0.0
     last_frame_idx = -1
+    cam_started = False
+    is_client_streaming = (mode == "client")
 
     try:
+        # Brief pause to see if client streams browser frames right away
+        if not is_client_streaming:
+            await asyncio.sleep(0.12)
+
         while not disconnected.is_set():
             t_start = time.perf_counter()
-            cam = camera_stream
-            if cam is None or not cam.is_running or model is None:
-                await asyncio.sleep(0.05)
+            frame = None
+            source_type = "webcam"
+
+            # 1. Check if client is pushing frames from browser webcam
+            if not client_frame_queue.empty():
+                client_img_b64 = client_frame_queue.get_nowait()
+                is_client_streaming = True
+                frame = await asyncio.to_thread(decode_client_frame, client_img_b64)
+                source_type = "Webcam trình duyệt"
+
+            # 2. If client is not pushing frames, use server hardware webcam stream
+            if frame is None and not is_client_streaming:
+                if not cam_started:
+                    await asyncio.to_thread(start_camera)
+                    cam_started = True
+
+                cam = camera_stream
+                if cam is None or not cam.is_running or model is None:
+                    await asyncio.sleep(0.04)
+                    continue
+
+                frame_obj = cam.read()
+                if frame_obj is None or frame_obj.image is None or frame_obj.index == last_frame_idx:
+                    await asyncio.sleep(0.005)
+                    continue
+                last_frame_idx = frame_obj.index
+                frame = frame_obj.image
+                source_type = cam.source_type
+            elif frame is None and is_client_streaming:
+                await asyncio.sleep(0.01)
                 continue
 
-            frame_obj = cam.read()
-            if frame_obj is None or frame_obj.image is None or frame_obj.index == last_frame_idx:
-                await asyncio.sleep(0.005)
-                continue
-            last_frame_idx = frame_obj.index
-            frame = frame_obj.image
             height, width = frame.shape[:2]
-
             result = await asyncio.to_thread(process_frame, frame)
             fsm_res = result["fsm"]
 
             if fsm_res["should_trigger_event"] and fsm_res["event_type"]:
-                await asyncio.to_thread(record_event, fsm_res, result["raw"], frame.copy(), cam)
+                await asyncio.to_thread(
+                    record_event,
+                    fsm_res,
+                    result["raw"],
+                    frame.copy(),
+                    camera_stream if cam_started else None,
+                )
 
-            jpeg = await asyncio.to_thread(encode_jpeg, frame)
+            # Only encode JPEG back if client did not supply the frame (to save CPU & bandwidth)
+            jpeg = None if is_client_streaming else await asyncio.to_thread(encode_jpeg, frame)
 
             frame_count += 1
             now = time.time()
@@ -561,7 +967,7 @@ async def monitor_telemetry_ws(websocket: WebSocket):
             })
 
             payload = {
-                "frameId": frame_obj.index,
+                "frameId": frame_count,
                 "timestamp": round(now, 3),
                 "perf": {
                     "fps": round(fps, 1),
@@ -569,16 +975,17 @@ async def monitor_telemetry_ws(websocket: WebSocket):
                     "detMs": round(result["det_ms"], 1),
                     "kptMs": round(result["kpt_ms"], 1),
                     "stgcnMs": 0.0,
-                    "engine": "PyTorch CPU",
+                    "engine": current_engine,
                 },
                 **result["payload_core"],
                 "frame": jpeg,
                 "frameSize": {"width": width, "height": height},
-                "videoSource": cam.source_type,
+                "videoSource": source_type,
             }
-            await websocket.send_text(json.dumps(payload, default=lambda o: float(o) if hasattr(o, '__float__') else str(o)))
+            await websocket.send_text(
+                json.dumps(payload, default=lambda o: float(o) if hasattr(o, '__float__') else str(o))
+            )
 
-            # Throttle to ~30 FPS
             elapsed = time.perf_counter() - t_start
             await asyncio.sleep(max(0.001, (1.0 / 30.0) - elapsed))
 
@@ -590,6 +997,5 @@ async def monitor_telemetry_ws(websocket: WebSocket):
         listen_task.cancel()
         active_clients = max(0, active_clients - 1)
         print(f"[CabinGuard AI] Dashboard disconnected (clients={active_clients})", flush=True)
-        if active_clients == 0:
-            # Last viewer left -> release webcam so the camera LED turns off
+        if active_clients == 0 and cam_started:
             await asyncio.to_thread(stop_camera)

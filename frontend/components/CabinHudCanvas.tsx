@@ -458,6 +458,63 @@ export default function CabinHudCanvas({
             ctx.fillText('CELL PHONE', x1 + 6, y1 - 6);
           });
         }
+      } else if (frameSource && !hasRealAiData) {
+        // Live camera is active - AI is acquiring landmarks or face is searching
+        const cx = w * 0.5;
+        const cy = h * 0.44;
+        const rx = w * 0.16;
+        const ry = h * 0.28;
+
+        // Animated dashed oval
+        ctx.save();
+        ctx.strokeStyle = '#06B6D4';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        // 4 corner reticle brackets
+        ctx.strokeStyle = '#06B6D4';
+        ctx.lineWidth = 2.5;
+        const cornerSize = 18;
+        ctx.beginPath();
+        ctx.moveTo(cx - rx - 10, cy - ry + cornerSize);
+        ctx.lineTo(cx - rx - 10, cy - ry - 10);
+        ctx.lineTo(cx - rx + cornerSize, cy - ry - 10);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(cx + rx + 10 - cornerSize, cy - ry - 10);
+        ctx.lineTo(cx + rx + 10, cy - ry - 10);
+        ctx.lineTo(cx + rx + 10, cy - ry + cornerSize);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(cx - rx - 10, cy + ry - cornerSize);
+        ctx.lineTo(cx - rx - 10, cy + ry + 10);
+        ctx.lineTo(cx - rx + cornerSize, cy + ry + 10);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(cx + rx + 10 - cornerSize, cy + ry + 10);
+        ctx.lineTo(cx + rx + 10, cy + ry + 10);
+        ctx.lineTo(cx + rx + 10, cy + ry - cornerSize);
+        ctx.stroke();
+
+        // Pill badge
+        ctx.fillStyle = 'rgba(11, 15, 25, 0.85)';
+        const pillW = 340;
+        ctx.fillRect(cx - pillW / 2, cy + ry + 18, pillW, 26);
+        ctx.strokeStyle = '#06B6D4';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(cx - pillW / 2, cy + ry + 18, pillW, 26);
+        ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+        ctx.fillStyle = '#06B6D4';
+        ctx.textAlign = 'center';
+        ctx.fillText('ĐANG QUÉT 50 LANDMARKS · VUI LÒNG NHÌN VÀO CAMERA', cx, cy + ry + 35);
+        ctx.textAlign = 'start';
       } else if (!frameSource) {
         // ==========================================
         // SYNTHETIC SIMULATION (FALLBACK / MOCK PRESET)

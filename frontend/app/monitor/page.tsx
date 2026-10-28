@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import CabinHudCanvas from '@/components/CabinHudCanvas';
 import { useCabinGuard } from '@/lib/cabinguard-context';
+import { apiClient, BACKEND_WS_BASE } from '@/lib/api-client';
 import {
   getBackendTelemetryProfile,
   evaluateCabinAlertState,
@@ -45,8 +46,6 @@ const SCENARIO_PRESETS: {
   { id: 'no_face', label: '8. Mất dấu khuôn mặt', desc: 'Không trích xuất được 50 điểm mặt' },
 ];
 
-const BACKEND_HTTP = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000';
-const BACKEND_WS = BACKEND_HTTP.replace(/^http/, 'ws');
 
 export default function LiveMonitorPage() {
   const {
@@ -81,6 +80,7 @@ export default function LiveMonitorPage() {
   const [wsConnected, setWsConnected] = useState(false);
   const [liveTelemetry, setLiveTelemetry] = useState<LiveTelemetryPayload | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
   // Off-DOM <img> that receives JPEG frames from the backend; the HUD canvas draws it every frame
   const frameImgRef = useRef<HTMLImageElement | null>(null);
 
@@ -104,11 +104,9 @@ export default function LiveMonitorPage() {
     };
   }, []);
 
-  // Connect to Python Backend WebSocket (/ws/monitor) when camera is active.
-  // The backend opens the physical webcam when the first client connects and
-  // releases it when the last client disconnects.
+  // Connect to Python Backend WebSocket (/ws/monitor) whenever camera is running.
   useEffect(() => {
-    if (cameraState !== 'running' || useRealWebcam) {
+    if (cameraState !== 'running') {
       return;
     }
 
@@ -116,13 +114,22 @@ export default function LiveMonitorPage() {
     let reconnectTimeout: NodeJS.Timeout | null = null;
     let isMounted = true;
 
-    const initWebSocket = () => {
+    const initWebSocket = async () => {
       if (!isMounted) return;
       try {
-        ws = new WebSocket(`${BACKEND_WS}/ws/monitor`);
+        const mode = useRealWebcam ? 'client' : 'server';
+        // The backend only accepts the handshake with a fresh one-time ticket.
+        const { ticket } = await apiClient.getWsTicket();
+        if (!isMounted) return;
+        ws = new WebSocket(
+          `${BACKEND_WS_BASE}/ws/monitor?mode=${mode}&ticket=${encodeURIComponent(ticket)}`
+        );
 
         ws.onopen = () => {
-          if (isMounted) setWsConnected(true);
+          if (isMounted) {
+            wsRef.current = ws;
+            setWsConnected(true);
+          }
         };
 
         ws.onmessage = (event) => {
@@ -142,26 +149,29 @@ export default function LiveMonitorPage() {
 
         ws.onclose = () => {
           if (isMounted) {
+            wsRef.current = null;
             setWsConnected(false);
-            reconnectTimeout = setTimeout(initWebSocket, 3000);
+            reconnectTimeout = setTimeout(() => void initWebSocket(), 3000);
           }
         };
 
         ws.onerror = () => {
           if (isMounted) {
+            wsRef.current = null;
             setWsConnected(false);
             ws?.close();
           }
         };
       } catch {
         if (isMounted) {
+          wsRef.current = null;
           setWsConnected(false);
-          reconnectTimeout = setTimeout(initWebSocket, 3000);
+          reconnectTimeout = setTimeout(() => void initWebSocket(), 3000);
         }
       }
     };
 
-    initWebSocket();
+    void initWebSocket();
 
     return () => {
       isMounted = false;
@@ -170,11 +180,61 @@ export default function LiveMonitorPage() {
         ws.onclose = null;
         ws.close();
       }
+      wsRef.current = null;
       setWsConnected(false);
       setLiveTelemetry(null);
       if (frameImgRef.current) frameImgRef.current.removeAttribute('src');
     };
   }, [cameraState, useRealWebcam]);
+
+  // Frame streaming loop: When using browser webcam, stream frames to Python Backend WebSocket for live Edge AI inference
+  useEffect(() => {
+    if (!useRealWebcam || cameraState !== 'running' || !wsConnected) {
+      return;
+    }
+
+    const video = videoRef.current;
+    if (!video) return;
+
+    let animId: number;
+    let lastSendTime = 0;
+    const sendIntervalMs = 66; // ~15 FPS: optimal for live MediaPipe + YOLO without network lag
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = 480;
+    offscreen.height = 360;
+    const offscreenCtx = offscreen.getContext('2d', { willReadFrequently: true });
+
+    const streamLoop = (now: number) => {
+      animId = requestAnimationFrame(streamLoop);
+      if (now - lastSendTime < sendIntervalMs) {
+        return;
+      }
+
+      if (
+        video.readyState >= 2 &&
+        video.videoWidth > 0 &&
+        wsRef.current &&
+        wsRef.current.readyState === WebSocket.OPEN &&
+        offscreenCtx
+      ) {
+        lastSendTime = now;
+        try {
+          offscreenCtx.drawImage(video, 0, 0, 480, 360);
+          const dataUrl = offscreen.toDataURL('image/jpeg', 0.55);
+          wsRef.current.send(JSON.stringify({ action: 'frame', image: dataUrl }));
+        } catch {
+          // ignore transient frame capture error
+        }
+      }
+    };
+
+    animId = requestAnimationFrame(streamLoop);
+
+    return () => {
+      cancelAnimationFrame(animId);
+    };
+  }, [useRealWebcam, cameraState, wsConnected]);
 
   // Compute live biometric values: Use Live Telemetry if AI Backend is connected, else fallback to mock scenario
   const mockMetrics = (() => {
@@ -431,7 +491,7 @@ export default function LiveMonitorPage() {
   // Ask backend to release the physical webcam immediately (turns off camera LED)
   const releaseBackendCamera = async () => {
     try {
-      await fetch(`${BACKEND_HTTP}/api/camera/stop`, { method: 'POST' });
+      await apiClient.stopCamera();
     } catch {
       // backend offline -> nothing to release
     }
@@ -844,9 +904,9 @@ export default function LiveMonitorPage() {
                   show50FaceLandmarks={show50Face}
                   show17OmsKeypoints={show17Oms}
                   show3DHeadAxes={show3DAxes}
-                  cameraLabel={`CAM_01 | ${liveTelemetry?.frameSize ? `${liveTelemetry.frameSize.width}x${liveTelemetry.frameSize.height}` : '1280x720'} | ${wsConnected ? 'Backend AI Live' : useRealWebcam ? 'Webcam trình duyệt' : 'Mô phỏng'}`}
+                  cameraLabel={`CAM_01 | ${liveTelemetry?.frameSize ? `${liveTelemetry.frameSize.width}x${liveTelemetry.frameSize.height}` : '1280x720'} | ${wsConnected ? (useRealWebcam ? 'Webcam Live (Edge AI 50 Kpts)' : 'Backend AI Live') : useRealWebcam ? 'Webcam trình duyệt' : 'Mô phỏng'}`}
                   videoRef={useRealWebcam ? videoRef : undefined}
-                  frameImageRef={wsConnected ? frameImgRef : undefined}
+                  frameImageRef={wsConnected && !useRealWebcam ? frameImgRef : undefined}
                   realLandmarks50={liveTelemetry?.dms?.landmarks50}
                   realDriverBbox={liveTelemetry?.dms?.driverBbox ?? undefined}
                   realPersons17Kpts={liveTelemetry?.oms?.persons17kpts}

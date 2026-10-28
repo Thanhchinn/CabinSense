@@ -13,7 +13,9 @@ import {
   Activity,
 } from 'lucide-react';
 import { useCabinGuard } from '@/lib/cabinguard-context';
+import { apiClient } from '@/lib/api-client';
 import CabinHudCanvas from '@/components/CabinHudCanvas';
+import type { SafetyEventRecord } from '@/lib/cabinguard-logic';
 
 // Generate 10-second (100 sample points = 300 frames at 30fps) forensic time-series
 const TIME_SERIES_POINTS = Array.from({ length: 101 }, (_, idx) => {
@@ -42,9 +44,47 @@ export default function EventDetailPage({
   const rawId = decodeURIComponent(resolvedParams.id).replace(/^#/, '');
   const { events } = useCabinGuard();
 
+  const [remoteEvent, setRemoteEvent] = useState<SafetyEventRecord | null>(null);
+
   const matchedEvent =
     events.find((e) => e.id.toLowerCase() === rawId.toLowerCase()) ||
     (rawId === 'EVT-0892' ? events[0] : null);
+
+  useEffect(() => {
+    if (!matchedEvent) {
+      const numId = Number(rawId.replace(/\D/g, ''));
+      if (numId > 0) {
+        apiClient
+          .getEventById(numId)
+          .then((be) => {
+            const mapped: SafetyEventRecord = {
+              id: `EVT-${be.id.toString().padStart(4, '0')}`,
+              timestamp: be.timestamp.includes('T') ? be.timestamp.split('T')[1].slice(0, 8) : be.timestamp,
+              dateStr: be.timestamp.includes('T') ? be.timestamp.split('T')[0] : '2026-10-27',
+              behavior: (be.event_type === 'MICROSLEEP' ? 'Vi giấc ngủ' : be.event_type === 'YAWN' ? 'Ngáp' : be.event_type === 'PHONE_USE' ? 'Dùng điện thoại' : be.event_type === 'UNBELTED' ? 'Không cài dây an toàn' : 'Rời mắt khỏi đường') as SafetyEventRecord['behavior'],
+              severity: be.severity === 'HIGH' || be.severity === 'DANGER' ? 'DANGER' : 'WARN',
+              source: 'Webcam Live',
+              backend: 'PyTorch FP32',
+              ear: Number(be.metrics?.ear ?? 0.13),
+              mar: Number(be.metrics?.mar ?? 0.18),
+              perclos: Number(be.metrics?.perclos ?? 0.18),
+              yaw: Number(be.metrics?.yaw ?? 0.0),
+              pitch: Number(be.metrics?.pitch ?? -18.0),
+              roll: Number(be.metrics?.roll ?? 0.0),
+              durationSec: 2.0,
+              occupantCount: Number(be.metrics?.occupants_count ?? 1),
+              seatbeltStatus: 'Đã thắt',
+              metricsSummary: be.reason,
+              scenarioType: be.event_type === 'MICROSLEEP' ? 'drowsy' : be.event_type === 'YAWN' ? 'yawning' : be.event_type === 'PHONE_USE' ? 'phone' : 'distracted',
+            };
+            setRemoteEvent(mapped);
+          })
+          .catch(() => {});
+      }
+    }
+  }, [matchedEvent, rawId]);
+
+  const activeEvent = matchedEvent || remoteEvent;
 
   // Default to index 50 (5.0s, frame 150 where EAR is lowest = 0.11)
   const [selectedIdx, setSelectedIdx] = useState<number>(50);
@@ -75,7 +115,7 @@ export default function EventDetailPage({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  if (!matchedEvent) {
+  if (!activeEvent) {
     return (
       <main className="flex-1 bg-[#0B0F19] py-16 px-4 flex flex-col items-center justify-center text-center space-y-4">
         <AlertTriangle className="w-10 h-10 text-[#F59E0B]" />
@@ -100,7 +140,7 @@ export default function EventDetailPage({
 
   const handleDownloadEvidence = () => {
     const payload = {
-      event: matchedEvent,
+      event: activeEvent,
       forensicTimeline300Frames: TIME_SERIES_POINTS,
       exportedAt: new Date().toISOString(),
     };
@@ -108,10 +148,10 @@ export default function EventDetailPage({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${matchedEvent.id}_forensic_evidence.json`;
+    a.download = `${activeEvent.id}_forensic_evidence.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setDownloadMsg(`Đã xuất gói bằng chứng ${matchedEvent.id}_forensic_evidence.json`);
+    setDownloadMsg(`Đã xuất gói bằng chứng ${activeEvent.id}_forensic_evidence.json`);
     setTimeout(() => setDownloadMsg(null), 3500);
   };
 
@@ -130,23 +170,23 @@ export default function EventDetailPage({
             </Link>
 
             <span className="font-mono text-base font-bold text-[#F9FAFB]">
-              #{matchedEvent.id}
+              #{activeEvent.id}
             </span>
 
             <span
               className={`px-3 py-1 rounded text-xs font-mono font-bold ${
-                matchedEvent.severity === 'DANGER'
+                activeEvent.severity === 'DANGER'
                   ? 'bg-[#EF4444]/20 text-[#EF4444] border border-[#EF4444]/50'
                   : 'bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/50'
               }`}
             >
-              {matchedEvent.severity === 'DANGER'
-                ? `NGUY HIỂM: ${matchedEvent.behavior.toUpperCase()} (MICROSLEEP)`
-                : `CHÚ Ý: ${matchedEvent.behavior.toUpperCase()}`}
+              {activeEvent.severity === 'DANGER'
+                ? `NGUY HIỂM: ${activeEvent.behavior.toUpperCase()} (MICROSLEEP)`
+                : `CHÚ Ý: ${activeEvent.behavior.toUpperCase()}`}
             </span>
 
             <span className="text-xs font-mono text-[#9CA3AF]">
-              Thời gian: {matchedEvent.dateStr} {matchedEvent.timestamp}
+              Thời gian: {activeEvent.dateStr} {activeEvent.timestamp}
             </span>
           </div>
 
@@ -195,7 +235,7 @@ export default function EventDetailPage({
                       : 'text-[#9CA3AF] hover:text-[#F9FAFB]'
                   }`}
                 >
-                  Ảnh Snapshot Đỉnh Điểm (EAR {matchedEvent.ear})
+                  Ảnh Snapshot Đỉnh Điểm (EAR {activeEvent.ear})
                 </button>
               </div>
 
@@ -222,14 +262,14 @@ export default function EventDetailPage({
             </div>
 
             <CabinHudCanvas
-              scenario={currentPoint.ear < 0.22 ? 'drowsy' : matchedEvent.scenarioType}
+              scenario={currentPoint.ear < 0.22 ? 'drowsy' : activeEvent.scenarioType}
               severity={currentPoint.ear < 0.22 ? 'DANGER' : 'SAFE'}
               ear={currentPoint.ear}
               mar={currentPoint.mar}
-              perclos={matchedEvent.perclos}
+              perclos={activeEvent.perclos}
               yaw={currentPoint.yaw}
               pitch={currentPoint.pitch}
-              roll={matchedEvent.roll}
+              roll={activeEvent.roll}
               fps={58.4}
               detMs={4.2}
               kptMs={6.8}
@@ -291,18 +331,18 @@ export default function EventDetailPage({
                 <div className="py-2.5 flex items-center justify-between">
                   <dt className="font-sans text-[#9CA3AF]">Thời lượng kéo dài</dt>
                   <dd className="text-[#EF4444] font-bold">
-                    {matchedEvent.durationSec.toFixed(1)}s (72 frames liên tiếp)
+                    {activeEvent.durationSec.toFixed(1)}s (72 frames liên tiếp)
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
                   <dt className="font-sans text-[#9CA3AF]">EAR thấp nhất / Hiện tại</dt>
                   <dd className="text-[#EF4444] font-bold">
-                    {matchedEvent.ear.toFixed(2)} (Frame hiện tại: {currentPoint.ear.toFixed(2)})
+                    {activeEvent.ear.toFixed(2)} (Frame hiện tại: {currentPoint.ear.toFixed(2)})
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
                   <dt className="font-sans text-[#9CA3AF]">Chỉ số PERCLOS (Cửa sổ 60s)</dt>
-                  <dd className="text-[#EF4444] font-bold">{matchedEvent.perclos.toFixed(1)}% (&gt; 15%)</dd>
+                  <dd className="text-[#EF4444] font-bold">{activeEvent.perclos.toFixed(1)}% (&gt; 15%)</dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
                   <dt className="font-sans text-[#9CA3AF]">Góc đầu 3D (Yaw / Pitch / Roll)</dt>
@@ -313,12 +353,12 @@ export default function EventDetailPage({
                 <div className="py-2.5 flex items-center justify-between">
                   <dt className="font-sans text-[#9CA3AF]">Trạng thái Khoang lái OMS</dt>
                   <dd className="text-[#10B981]">
-                    {matchedEvent.occupantCount} người · {matchedEvent.seatbeltStatus}
+                    {activeEvent.occupantCount} người · {activeEvent.seatbeltStatus}
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
                   <dt className="font-sans text-[#9CA3AF]">Backend Suy Luận &amp; Độ trễ</dt>
-                  <dd className="text-[#06B6D4]">{matchedEvent.backend} (16.8 ms/frame)</dd>
+                  <dd className="text-[#06B6D4]">{activeEvent.backend} (16.8 ms/frame)</dd>
                 </div>
               </dl>
             </div>

@@ -8,7 +8,36 @@ import {
   type SafetyEventRecord,
   type SimulationScenario,
 } from './cabinguard-logic';
-import { apiClient } from './api-client';
+import { apiClient, UnauthorizedError, type BackendSettings } from './api-client';
+import { setAccessToken } from './auth-token';
+
+export type BackendConnectionState = 'online' | 'checking' | 'offline_demo' | 'unauthorized';
+
+// UI keeps PERCLOS in percent and the "head down" pitch limit as a negative angle;
+// the backend FSM expects a 0..1 ratio and a positive pitch-down threshold.
+function toBackendThresholds(s: SystemSettings): Partial<BackendSettings> {
+  return {
+    ear_threshold: s.earThreshold,
+    microsleep_sec: s.microsleepDuration,
+    yawn_mar_threshold: s.marThreshold,
+    yawn_sec: s.yawnDuration,
+    perclos_threshold: s.perclosThreshold / 100,
+    yaw_limit: s.yawLimit,
+    pitch_limit: Math.abs(s.pitchLimit),
+  };
+}
+
+function fromBackendThresholds(remote: BackendSettings): Partial<SystemSettings> {
+  return {
+    earThreshold: remote.ear_threshold,
+    microsleepDuration: remote.microsleep_sec,
+    marThreshold: remote.yawn_mar_threshold,
+    yawnDuration: remote.yawn_sec,
+    perclosThreshold: Math.round(remote.perclos_threshold * 1000) / 10,
+    yawLimit: remote.yaw_limit,
+    pitchLimit: -Math.abs(remote.pitch_limit),
+  };
+}
 
 export const INITIAL_EVENTS: SafetyEventRecord[] = [
   {
@@ -234,10 +263,11 @@ interface CabinGuardContextValue {
   addSafetyEvent: (ev: SafetyEventRecord) => void;
   calibrationProfile: CalibrationProfile;
   saveCalibrationProfile: (profile: CalibrationProfile) => void;
-  backendConnectionState: 'online' | 'checking' | 'offline_demo';
-  setBackendConnectionState: (state: 'online' | 'checking' | 'offline_demo') => void;
+  backendConnectionState: BackendConnectionState;
+  setBackendConnectionState: (state: BackendConnectionState) => void;
   systemStatus: import('./api-client').SystemStatus | null;
   checkBackendConnection: () => Promise<void>;
+  submitAccessToken: (token: string) => Promise<void>;
 }
 
 const DEFAULT_CALIBRATION: CalibrationProfile = {
@@ -284,7 +314,7 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
   const [activeBackend, setActiveBackendState] = useState<BackendEngine>('TensorRT FP16');
   const [events, setEvents] = useState<SafetyEventRecord[]>(INITIAL_EVENTS);
   const [calibrationProfile, setCalibrationProfile] = useState<CalibrationProfile>(getInitialCalibration);
-  const [backendConnectionState, setBackendConnectionState] = useState<'online' | 'checking' | 'offline_demo'>('checking');
+  const [backendConnectionState, setBackendConnectionState] = useState<BackendConnectionState>('checking');
   const [systemStatus, setSystemStatus] = useState<import('./api-client').SystemStatus | null>(null);
 
   const checkBackendConnection = async () => {
@@ -295,20 +325,24 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
       setBackendConnectionState('online');
       const remote = await apiClient.getSettings().catch(() => null);
       if (remote) {
-        setSettings((prev) => ({
-          ...prev,
-          earThreshold: remote.ear_threshold,
-          microsleepDuration: remote.microsleep_sec,
-          marThreshold: remote.yawn_mar_threshold,
-          yawnDuration: remote.yawn_sec,
-          perclosThreshold: remote.perclos_threshold,
-          yawLimit: remote.yaw_limit,
-          pitchLimit: remote.pitch_limit,
-        }));
+        setSettings((prev) => ({ ...prev, ...fromBackendThresholds(remote) }));
       }
-    } catch {
+    } catch (err) {
       setSystemStatus(null);
-      setBackendConnectionState('offline_demo');
+      setBackendConnectionState(err instanceof UnauthorizedError ? 'unauthorized' : 'offline_demo');
+    }
+  };
+
+  const submitAccessToken = async (token: string) => {
+    setAccessToken(token.trim());
+    setBackendConnectionState('checking');
+    try {
+      await apiClient.getSystemStatus();
+      // Pages fetch their data on mount: reload so every view refetches with the new token.
+      window.location.reload();
+    } catch (err) {
+      setSystemStatus(null);
+      setBackendConnectionState(err instanceof UnauthorizedError ? 'unauthorized' : 'offline_demo');
     }
   };
 
@@ -328,10 +362,10 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
           setSystemStatus(status);
           setBackendConnectionState('online');
         })
-        .catch(() => {
+        .catch((err) => {
           if (!isMounted) return;
           setSystemStatus(null);
-          setBackendConnectionState('offline_demo');
+          setBackendConnectionState(err instanceof UnauthorizedError ? 'unauthorized' : 'offline_demo');
         });
     }, 10000);
 
@@ -406,17 +440,7 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
       // Ignore
     }
     // Asynchronously sync to backend FSM
-    apiClient
-      .updateSettings({
-        ear_threshold: newSettings.earThreshold,
-        microsleep_sec: newSettings.microsleepDuration,
-        yawn_mar_threshold: newSettings.marThreshold,
-        yawn_sec: newSettings.yawnDuration,
-        perclos_threshold: newSettings.perclosThreshold,
-        yaw_limit: newSettings.yawLimit,
-        pitch_limit: newSettings.pitchLimit,
-      })
-      .catch(() => {});
+    apiClient.updateSettings(toBackendThresholds(newSettings)).catch(() => {});
   };
 
   const resetSettings = () => {
@@ -426,21 +450,12 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
     } catch {
       // Ignore
     }
-    apiClient
-      .updateSettings({
-        ear_threshold: DEFAULT_SETTINGS.earThreshold,
-        microsleep_sec: DEFAULT_SETTINGS.microsleepDuration,
-        yawn_mar_threshold: DEFAULT_SETTINGS.marThreshold,
-        yawn_sec: DEFAULT_SETTINGS.yawnDuration,
-        perclos_threshold: DEFAULT_SETTINGS.perclosThreshold,
-        yaw_limit: DEFAULT_SETTINGS.yawLimit,
-        pitch_limit: DEFAULT_SETTINGS.pitchLimit,
-      })
-      .catch(() => {});
+    apiClient.updateSettings(toBackendThresholds(DEFAULT_SETTINGS)).catch(() => {});
   };
 
   const setActiveBackend = (b: BackendEngine) => {
     setActiveBackendState(b);
+    apiClient.switchEngine(b).catch(() => {});
   };
 
   const addSafetyEvent = (ev: SafetyEventRecord) => {
@@ -489,6 +504,7 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
         setBackendConnectionState,
         systemStatus,
         checkBackendConnection,
+        submitAccessToken,
       }}
     >
       {children}

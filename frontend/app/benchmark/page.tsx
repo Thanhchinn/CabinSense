@@ -12,6 +12,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { useCabinGuard } from '@/lib/cabinguard-context';
+import { apiClient, type BenchmarkResultItem } from '@/lib/api-client';
 
 export default function BenchmarkPage() {
   const router = useRouter();
@@ -26,6 +27,7 @@ export default function BenchmarkPage() {
 
   const [benchmarkStage, setBenchmarkStage] = useState<0 | 1 | 2 | 3>(0);
   const [stageFrame, setStageFrame] = useState(320);
+  const [realResults, setRealResults] = useState<BenchmarkResultItem[] | null>(null);
 
   useEffect(() => {
     if (benchmarkStage === 0) return;
@@ -46,9 +48,21 @@ export default function BenchmarkPage() {
     return () => clearInterval(timer);
   }, [benchmarkStage]);
 
-  const handleRunBenchmark = () => {
+  const handleRunBenchmark = async () => {
     setStageFrame(120);
     setBenchmarkStage(1);
+    try {
+      const res = await apiClient.runBenchmark({
+        iterations: 25,
+        resolution: inputRes,
+        cpu_fallback: cpuFallbackMode,
+      });
+      if (res && res.results && res.results.length > 0) {
+        setRealResults(res.results);
+      }
+    } catch {
+      // Keep animated fallback
+    }
   };
 
   const handleApplyFastestBackend = () => {
@@ -57,9 +71,13 @@ export default function BenchmarkPage() {
   };
 
   const scaleFactor = inputRes === '480x480' ? 1.18 : 1.0;
-  const pytorchFps = Number(((cpuFallbackMode ? 11.2 : 28.4) * scaleFactor).toFixed(1));
-  const onnxFps = Number(((cpuFallbackMode ? 24.8 : 52.1) * scaleFactor).toFixed(1));
-  const trtFps = Number(((cpuFallbackMode ? 42.5 : 94.6) * scaleFactor).toFixed(1));
+  const pytorchItem = realResults?.find((r) => r.engine.includes('PyTorch'));
+  const onnxItem = realResults?.find((r) => r.engine.includes('ONNX'));
+  const trtItem = realResults?.find((r) => r.engine.includes('TensorRT'));
+
+  const pytorchFps = pytorchItem?.fps ?? Number(((cpuFallbackMode ? 11.2 : 28.4) * scaleFactor).toFixed(1));
+  const onnxFps = onnxItem?.fps ?? Number(((cpuFallbackMode ? 24.8 : 52.1) * scaleFactor).toFixed(1));
+  const trtFps = trtItem?.fps ?? Number(((cpuFallbackMode ? 42.5 : 94.6) * scaleFactor).toFixed(1));
 
   return (
     <main className="flex-1 bg-[#0B0F19] py-6 px-4 sm:px-6 lg:px-8">

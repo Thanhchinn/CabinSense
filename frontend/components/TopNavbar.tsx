@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Shield, Menu, X, Cpu, AlertTriangle, RefreshCw } from 'lucide-react';
+import { Shield, Menu, X, Cpu, AlertTriangle, RefreshCw, KeyRound } from 'lucide-react';
 import { useCabinGuard } from '@/lib/cabinguard-context';
 
 const NAV_LINKS = [
@@ -25,10 +25,19 @@ export default function TopNavbar() {
     backendConnectionState,
     systemStatus,
     checkBackendConnection,
+    submitAccessToken,
   } = useCabinGuard();
+  const [accessCode, setAccessCode] = useState('');
 
   const handleRefreshStatus = () => {
     checkBackendConnection();
+  };
+
+  const handleSubmitAccessCode: React.ComponentProps<'form'>['onSubmit'] = (e) => {
+    e.preventDefault();
+    if (!accessCode.trim()) return;
+    void submitAccessToken(accessCode);
+    setAccessCode('');
   };
 
   return (
@@ -95,6 +104,11 @@ export default function TopNavbar() {
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                 <span className="text-amber-400">Backend: Offline (Mô phỏng)</span>
               </>
+            ) : backendConnectionState === 'unauthorized' ? (
+              <>
+                <KeyRound className="w-3 h-3 text-amber-400" />
+                <span className="text-amber-400">Cần mã truy cập</span>
+              </>
             ) : (
               <>
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -143,6 +157,39 @@ export default function TopNavbar() {
             <span>Kết nối lại</span>
           </button>
         </div>
+      )}
+
+      {/* Access code prompt: backend is up but rejected the (missing) token */}
+      {backendConnectionState === 'unauthorized' && (
+        <form
+          onSubmit={handleSubmitAccessCode}
+          className="bg-[#F59E0B]/15 border-b border-[#F59E0B]/40 px-4 py-2 text-xs text-[#F59E0B] flex flex-wrap items-center gap-x-3 gap-y-2"
+        >
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-4 h-4 shrink-0" />
+            <label htmlFor="access-code">
+              Máy chủ AI yêu cầu mã truy cập (API_TOKEN trong backend/.env hoặc mã in ra khi khởi động).
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              id="access-code"
+              type="password"
+              autoComplete="off"
+              value={accessCode}
+              onChange={(e) => setAccessCode(e.target.value)}
+              placeholder="Nhập mã truy cập"
+              className="h-7 w-56 rounded-md bg-[#0B0F19] border border-[#F59E0B]/40 px-2 font-mono text-[#F9FAFB] placeholder:text-[#64748B] focus-visible:outline-2 focus-visible:outline-[#06B6D4]"
+            />
+            <button
+              type="submit"
+              disabled={!accessCode.trim()}
+              className="h-7 px-3 rounded-md bg-[#06B6D4] text-[#0B0F19] font-bold disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+            >
+              Kết nối
+            </button>
+          </div>
+        </form>
       )}
 
       {/* Mobile Navigation Drawer */}

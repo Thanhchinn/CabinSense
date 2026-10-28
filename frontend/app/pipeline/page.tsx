@@ -125,7 +125,10 @@ const MODEL_REGISTRY = [
   },
 ];
 
+import { useCabinGuard } from '@/lib/cabinguard-context';
+
 export default function PipelineModelInfoPage() {
+  const { activeBackend, backendConnectionState, systemStatus } = useCabinGuard();
   // Default selected stage is Stage 3 as specified on Page 23
   const [selectedNodeId, setSelectedNodeId] = useState<PipelineStageNode['id']>('stage3');
 
@@ -136,13 +139,25 @@ export default function PipelineModelInfoPage() {
     <main className="flex-1 bg-[#0B0F19] py-6 px-4 sm:px-6 lg:px-8">
       <div className="max-w-[1400px] mx-auto space-y-6">
         {/* Heading */}
-        <div>
-          <h1 className="text-2xl font-bold text-[#F9FAFB]">
-            Kiến Trúc Hệ Thống, Danh Mục Mô Hình AI &amp; Công Thức Toán Học
-          </h1>
-          <p className="text-sm text-[#9CA3AF]">
-            Tài liệu kỹ thuật sống (Living Technical Spec): Bấm vào từng khối trong sơ đồ Pipeline để kiểm tra kích thước Tensor đầu vào/đầu ra và mô hình tương ứng.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold text-[#F9FAFB]">
+              Kiến Trúc Hệ Thống, Danh Mục Mô Hình AI &amp; Công Thức Toán Học
+            </h1>
+            <p className="text-sm text-[#9CA3AF]">
+              Tài liệu kỹ thuật sống (Living Technical Spec): Bấm vào từng khối trong sơ đồ Pipeline để kiểm tra kích thước Tensor đầu vào/đầu ra và mô hình tương ứng.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#111827] border border-[#1F2937] text-xs font-mono">
+              <span className={`w-2 h-2 rounded-full ${backendConnectionState === 'online' ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+              <span className="text-[#9CA3AF]">Engine Hoạt Động:</span>
+              <span className="text-[#06B6D4] font-semibold">{systemStatus?.active_engine || activeBackend}</span>
+              <span className="text-[#64748B]">·</span>
+              <span className="text-emerald-400 font-semibold">{systemStatus?.device || 'CPU'}</span>
+            </span>
+          </div>
         </div>
 
         {/* Area 1: Interactive 3-Stage Pipeline Block Diagram */}
