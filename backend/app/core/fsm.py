@@ -13,9 +13,15 @@ Implements Euro NCAP 2024-2026 & CabinGuard AI safety logic:
     * Combined drowsiness + distraction
 - NO_FACE:
     * Driver not detected / camera occluded >= 2.0s
+- CAMERA_FAULT:
+    * Reported by the camera health monitor (no signal, covered lens, frozen image)
+
+Events are recorded per EPISODE: a continuous condition produces exactly one event when it
+starts; the episode closes once the condition has been absent for `episode_gap_sec`.
 """
 
 import time
+from collections.abc import Callable
 from typing import Any
 
 
@@ -32,7 +38,8 @@ class SafetyFSM:
         perclos_threshold: float = 0.15,
         phone_duration: float = 1.2,
         no_face_duration: float = 2.0,
-        cooldown_duration: float = 4.0
+        episode_gap_sec: float = 3.0,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.ear_threshold = ear_threshold
         self.microsleep_duration = microsleep_duration
@@ -44,7 +51,8 @@ class SafetyFSM:
         self.perclos_threshold = perclos_threshold
         self.phone_duration = phone_duration
         self.no_face_duration = no_face_duration
-        self.cooldown_duration = cooldown_duration
+        self.episode_gap_sec = episode_gap_sec
+        self._clock = clock
 
         # Continuous condition timers (timestamp when condition started)
         self.eyes_closed_start: float | None = None
@@ -53,9 +61,9 @@ class SafetyFSM:
         self.phone_start: float | None = None
         self.no_face_start: float | None = None
 
-        # Event cooldown
-        self.last_event_time: float = 0.0
-        self.last_event_type: str | None = None
+        # Current episode (one recorded event per continuous condition)
+        self.active_episode_type: str | None = None
+        self.episode_last_seen: float = 0.0
 
         # Current state
         self.current_state = "SAFE"
@@ -76,7 +84,7 @@ class SafetyFSM:
         """
         Updates state and returns state decision with triggers.
         """
-        now = time.time()
+        now = self._clock()
 
         # 1. Check No Face / Occlusion
         if not driver_detected:
@@ -84,11 +92,7 @@ class SafetyFSM:
                 self.no_face_start = now
             no_face_elapsed = now - self.no_face_start
 
-            # Reset other timers
-            self.eyes_closed_start = None
-            self.yawn_start = None
-            self.distraction_start = None
-            self.phone_start = None
+            self._reset_condition_timers()
 
             if no_face_elapsed >= self.no_face_duration:
                 self.current_state = "NO_FACE"
@@ -155,7 +159,7 @@ class SafetyFSM:
         # C. Chronic Drowsiness (PERCLOS >= 15%)
         if perclos >= self.perclos_threshold:
             self.current_state = "CRITICAL"
-            self.current_reason = f"Mệt mỏi mãn tính (PERCLOS {perclos * 100:.1f}% >= 15%)"
+            self.current_reason = f"Mệt mỏi mãn tính (PERCLOS {perclos * 100:.1f}% >= {self.perclos_threshold * 100:.0f}%)"
             return self._build_result(now, should_record=True, event_type="PERCLOS_HIGH", severity="HIGH")
 
         # --- WARNING CHECKS ---
@@ -182,6 +186,31 @@ class SafetyFSM:
         self.current_reason = "Tài xế tỉnh táo, tập trung"
         return self._build_result(now, should_record=False)
 
+    def report_camera_fault(self, reason: str) -> dict[str, Any]:
+        """Camera cannot be trusted: monitoring is impossible, which is itself a safety event."""
+        now = self._clock()
+        self._reset_condition_timers()
+        self.no_face_start = None
+        self.current_state = "CAMERA_FAULT"
+        self.current_reason = f"Lỗi camera: {reason} - KHÔNG giám sát được tài xế"
+        return self._build_result(now, should_record=True, event_type="CAMERA_FAULT", severity="HIGH")
+
+    def _is_condition_building(self, event_type: str | None) -> bool:
+        onset_timers = {
+            "NO_FACE": self.no_face_start,
+            "MICROSLEEP": self.eyes_closed_start,
+            "YAWN": self.yawn_start,
+            "DISTRACTION": self.distraction_start,
+            "PHONE_USE": self.phone_start,
+        }
+        return onset_timers.get(event_type or "") is not None
+
+    def _reset_condition_timers(self):
+        self.eyes_closed_start = None
+        self.yawn_start = None
+        self.distraction_start = None
+        self.phone_start = None
+
     def _build_result(
         self,
         now: float,
@@ -190,17 +219,27 @@ class SafetyFSM:
         severity: str = "LOW"
     ) -> dict[str, Any]:
         can_trigger = False
+        closed_episode: str | None = None
         if should_record and event_type:
-            # Check cooldown so we don't save duplicate events every frame
-            if (now - self.last_event_time) >= self.cooldown_duration or self.last_event_type != event_type:
+            self.episode_last_seen = now
+            if event_type != self.active_episode_type:
+                # A different condition starts a new episode (and ends the previous one)
+                closed_episode = self.active_episode_type
+                self.active_episode_type = event_type
                 can_trigger = True
-                self.last_event_time = now
-                self.last_event_type = event_type
+        elif self._is_condition_building(self.active_episode_type):
+            # The same condition is back but not yet past its onset duration: episode continues
+            self.episode_last_seen = now
+        elif self.active_episode_type and (now - self.episode_last_seen) >= self.episode_gap_sec:
+            closed_episode = self.active_episode_type
+            self.active_episode_type = None
 
         return {
             "state": self.current_state,
             "reason": self.current_reason,
             "should_trigger_event": can_trigger,
             "event_type": event_type if can_trigger else None,
-            "severity": severity if can_trigger else "LOW"
+            "severity": severity if can_trigger else "LOW",
+            "episode_closed": closed_episode is not None,
+            "closed_episode_type": closed_episode,
         }

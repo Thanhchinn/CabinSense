@@ -1,5 +1,7 @@
 'use client';
 
+import DemoOnlyNotice from '@/components/DemoOnlyNotice';
+import { DEMO_MODE } from '@/lib/demo-mode';
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -15,6 +17,18 @@ import { useCabinGuard } from '@/lib/cabinguard-context';
 import { apiClient, type BenchmarkResultItem } from '@/lib/api-client';
 
 export default function BenchmarkPage() {
+  if (!DEMO_MODE) {
+    return (
+      <DemoOnlyNotice
+        feature="Benchmark"
+        reason="Số liệu ONNX/TensorRT, VRAM và độ chính xác hiện là ước lượng mô phỏng, chưa đo trên engine thật."
+      />
+    );
+  }
+  return <BenchmarkPageDemo />;
+}
+
+function BenchmarkPageDemo() {
   const router = useRouter();
   const { setActiveBackend } = useCabinGuard();
 

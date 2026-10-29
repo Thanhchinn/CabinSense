@@ -1,5 +1,7 @@
 'use client';
 
+import DemoOnlyNotice from '@/components/DemoOnlyNotice';
+import { DEMO_MODE } from '@/lib/demo-mode';
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import {
@@ -184,6 +186,18 @@ const SAMPLE_VIDEOS: SampleVideoPreset[] = [
 ];
 
 export default function UploadVideoPage() {
+  if (!DEMO_MODE) {
+    return (
+      <DemoOnlyNotice
+        feature="Kiểm thử video"
+        reason="Kết quả phân tích video hiện là dữ liệu mẫu cố định, chưa chạy mô hình trên video tải lên."
+      />
+    );
+  }
+  return <UploadVideoPageDemo />;
+}
+
+function UploadVideoPageDemo() {
   const { activeBackend, setActiveBackend } = useCabinGuard();
   const [selectedSample, setSelectedSample] = useState<SampleVideoPreset>(SAMPLE_VIDEOS[0]);
   const [currentSec, setCurrentSec] = useState<number>(14);

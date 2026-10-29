@@ -38,6 +38,20 @@ class AppSettings(BaseSettings):
     # Upper bound for decoded browser frames (width * height)
     max_frame_pixels: int = Field(default=1920 * 1080, ge=320 * 240)
 
+    # DEMO_MODE enables simulated features (synthetic camera, fake benchmark/engine switch,
+    # canned video analysis). Must stay off for real monitoring.
+    demo_mode: bool = False
+
+    # Evidence clips: seconds kept before and after the moment an event starts
+    clip_pre_sec: float = Field(default=5.0, ge=1.0, le=15.0)
+    clip_post_sec: float = Field(default=5.0, ge=0.0, le=15.0)
+
+    # Retention: events (and their media) older than this are deleted; media folder is also
+    # capped in size (oldest files removed first).
+    data_retention_days: int = Field(default=30, ge=1, le=3650)
+    max_media_mb: int = Field(default=5120, ge=100)
+    retention_interval_sec: int = Field(default=3600, ge=60)
+
     @cached_property
     def allowed_origin_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()]

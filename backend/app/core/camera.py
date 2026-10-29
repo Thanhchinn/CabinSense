@@ -1,8 +1,10 @@
 """
-CabinGuard AI - Camera Stream & Ring Buffer Module
-Implements threaded video capture with Drop-Oldest mechanism (Ring Buffer N=2)
-and circular RAM buffer (150 frames = 5s) for zero-disk-thrashing evidence extraction.
-Includes graceful fallback to synthetic cabin driver feed if physical camera is absent.
+CabinGuard AI - Camera Stream, Health Monitor & Evidence Ring Buffer
+- Threaded capture with Drop-Oldest (Ring Buffer N=2) so inference never lags behind
+- JPEG ring buffer (pre-roll + post-roll seconds) for evidence clips, ~10-20x less RAM than raw frames
+- Camera health monitoring: no signal, covered/dark lens, frozen image. A broken camera is
+  reported as a fault instead of being silently replaced.
+- Synthetic cabin feed only when explicitly allowed (DEMO_MODE)
 """
 
 import cv2
@@ -11,38 +13,109 @@ import time
 import threading
 import numpy as np
 from collections import deque
+from dataclasses import dataclass
+
+EVIDENCE_JPEG_QUALITY = 80
 
 
-class CircularVideoBuffer:
-    """Stores the latest N frames in memory for forensic extraction."""
-    def __init__(self, maxlen: int = 150):
-        self.maxlen = maxlen
-        self.buffer = deque(maxlen=maxlen)
-        self.lock = threading.Lock()
+@dataclass(frozen=True)
+class BufferedFrame:
+    timestamp: float  # time.monotonic()
+    jpeg: bytes
 
-    def append(self, frame_idx: int, timestamp: float, frame: np.ndarray):
-        with self.lock:
-            self.buffer.append((frame_idx, timestamp, frame.copy()))
 
-    def get_window(self, count: int = 150):
-        with self.lock:
-            return list(self.buffer)[-count:]
+class JpegRingBuffer:
+    """Keeps the last `max_seconds` of frames as JPEG bytes for evidence extraction."""
 
-    def export_clip(self, output_path: str, fps: float = 30.0) -> bool:
-        """Export current buffer as an MP4 video clip."""
-        frames = self.get_window(self.maxlen)
-        if not frames:
-            return False
+    def __init__(self, max_seconds: float):
+        self.max_seconds = max_seconds
+        self._frames: deque[BufferedFrame] = deque()
+        self._lock = threading.Lock()
 
-        h, w = frames[0][2].shape[:2]
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-        out = cv2.VideoWriter(output_path, fourcc, fps, (w, h))
+    def append_jpeg(self, timestamp: float, jpeg: bytes):
+        with self._lock:
+            self._frames.append(BufferedFrame(timestamp, jpeg))
+            cutoff = timestamp - self.max_seconds
+            while self._frames and self._frames[0].timestamp < cutoff:
+                self._frames.popleft()
 
-        for _, _, f in frames:
-            out.write(f)
+    def append_frame(self, timestamp: float, frame: np.ndarray):
+        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), EVIDENCE_JPEG_QUALITY])
+        if ok:
+            self.append_jpeg(timestamp, buf.tobytes())
 
-        out.release()
-        return True
+    def window(self, start: float, end: float) -> list[BufferedFrame]:
+        with self._lock:
+            return [f for f in self._frames if start <= f.timestamp <= end]
+
+
+@dataclass(frozen=True)
+class HealthStatus:
+    ok: bool
+    reason: str | None = None
+
+
+class CameraHealthMonitor:
+    """
+    Detects conditions in which the driver cannot be monitored:
+    - no frames for `signal_timeout_sec`
+    - covered lens / black image (very low contrast) for `fault_hold_sec`
+    - frozen image (consecutive frames practically identical) for `fault_hold_sec`
+    """
+
+    def __init__(
+        self,
+        signal_timeout_sec: float = 1.5,
+        fault_hold_sec: float = 2.0,
+        startup_grace_sec: float = 3.0,
+        dark_std_threshold: float = 6.0,
+        frozen_diff_threshold: float = 0.3,
+    ):
+        self.signal_timeout_sec = signal_timeout_sec
+        self.fault_hold_sec = fault_hold_sec
+        self.startup_grace_sec = startup_grace_sec
+        self.dark_std_threshold = dark_std_threshold
+        self.frozen_diff_threshold = frozen_diff_threshold
+
+        self._created_at = time.monotonic()
+        self._last_frame_at: float | None = None
+        self._dark_since: float | None = None
+        self._frozen_since: float | None = None
+        self._prev_thumb: np.ndarray | None = None
+        self._lock = threading.Lock()
+
+    def update(self, frame: np.ndarray, now: float):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        thumb = cv2.resize(gray, (32, 24), interpolation=cv2.INTER_AREA).astype(np.float32)
+        is_dark = float(thumb.std()) < self.dark_std_threshold
+        with self._lock:
+            is_frozen = (
+                self._prev_thumb is not None
+                and float(np.abs(thumb - self._prev_thumb).mean()) < self.frozen_diff_threshold
+            )
+            self._prev_thumb = thumb
+            self._last_frame_at = now
+            self._dark_since = (self._dark_since or now) if is_dark else None
+            self._frozen_since = (self._frozen_since or now) if is_frozen and not is_dark else None
+
+    def status(self, now: float, open_error: str | None = None) -> HealthStatus:
+        with self._lock:
+            last_frame_at = self._last_frame_at
+            dark_since = self._dark_since
+            frozen_since = self._frozen_since
+        if last_frame_at is None:
+            if open_error:
+                return HealthStatus(False, open_error)
+            if now - self._created_at < self.startup_grace_sec:
+                return HealthStatus(True)
+            return HealthStatus(False, "Không nhận được hình ảnh từ camera")
+        if now - last_frame_at > self.signal_timeout_sec:
+            return HealthStatus(False, open_error or "Mất tín hiệu camera")
+        if dark_since is not None and now - dark_since >= self.fault_hold_sec:
+            return HealthStatus(False, "Camera bị che hoặc hình ảnh quá tối")
+        if frozen_since is not None and now - frozen_since >= self.fault_hold_sec:
+            return HealthStatus(False, "Hình ảnh camera bị đứng")
+        return HealthStatus(True)
 
 
 class FrameData:
@@ -56,51 +129,83 @@ class CameraStream:
     """
     Threaded Camera Grabber with Drop-Oldest (Ring Buffer N=2).
     Ensures inference worker never suffers from FIFO delay drift.
+    Re-opens the device automatically after read failures.
     """
-    def __init__(self, src=0, target_width: int = 640, target_height: int = 480, fps: int = 30):
+    REOPEN_INTERVAL_SEC = 2.0
+    MAX_CONSECUTIVE_READ_FAILURES = 15
+
+    def __init__(
+        self,
+        src: int = 0,
+        target_width: int = 640,
+        target_height: int = 480,
+        fps: int = 30,
+        evidence_seconds: float = 10.0,
+        allow_synthetic: bool = False,
+    ):
         self.src = src
         self.target_width = target_width
         self.target_height = target_height
         self.fps = fps
-        self.source_type = "webcam" if isinstance(src, int) else "video"
+        self.allow_synthetic = allow_synthetic
+        self.source_type = "webcam"
 
         self.cap: cv2.VideoCapture | None = None
-        self._init_capture()
+        self.synthetic_mode = False
+        self.open_error: str | None = None
 
         # Ring buffer holding at most 2 latest frames
-        self.ring_buffer = deque(maxlen=2)
+        self.ring_buffer: deque[FrameData] = deque(maxlen=2)
         self.buffer_lock = threading.Lock()
 
-        # Circular RAM buffer for 5-second evidence capture
-        self.circular_ram = CircularVideoBuffer(maxlen=150)
+        self.evidence = JpegRingBuffer(max_seconds=evidence_seconds)
+        self.health = CameraHealthMonitor()
 
         self.frame_idx = 0
         self.running = False
         self.thread: threading.Thread | None = None
-        self.synthetic_mode = False
+        self._last_open_attempt = 0.0
+        self._read_failures = 0
+        self._init_capture()
 
     def _init_capture(self):
+        self._last_open_attempt = time.monotonic()
         try:
-            if isinstance(self.src, int):
-                self.cap = cv2.VideoCapture(self.src, cv2.CAP_DSHOW)
-            else:
-                self.cap = cv2.VideoCapture(self.src)
-
+            self.cap = cv2.VideoCapture(self.src, cv2.CAP_DSHOW)
             if self.cap.isOpened():
                 self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_width)
                 self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_height)
                 self.cap.set(cv2.CAP_PROP_FPS, self.fps)
+                self.open_error = None
                 print(f"[CameraStream] Opened source {self.src} at {self.target_width}x{self.target_height}")
-            else:
-                print(f"[CameraStream] WARNING: Camera {self.src} could not be opened. Using synthetic fallback.")
-                self.synthetic_mode = True
+                return
+            self._release_capture()
         except Exception as e:
-            print(f"[CameraStream] Camera init exception: {e}. Using synthetic fallback.")
+            print(f"[CameraStream] Camera init exception: {e}")
+            self._release_capture()
+
+        if self.allow_synthetic:
+            print(f"[CameraStream] Camera {self.src} unavailable -> synthetic feed (DEMO_MODE).")
             self.synthetic_mode = True
+            self.source_type = "synthetic"
+        else:
+            self.open_error = f"Không mở được camera #{self.src}"
+            print(f"[CameraStream] ERROR: camera {self.src} could not be opened (will retry).")
+
+    def _release_capture(self):
+        if self.cap is not None:
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+            self.cap = None
 
     @property
     def is_running(self) -> bool:
         return self.running
+
+    def health_status(self) -> HealthStatus:
+        return self.health.status(time.monotonic(), self.open_error)
 
     def start(self):
         if self.running:
@@ -111,7 +216,7 @@ class CameraStream:
         return self
 
     def _generate_synthetic_frame(self, t: float) -> np.ndarray:
-        """Generates a synthetic driver in vehicle cabin if no webcam available."""
+        """Generates a synthetic driver in vehicle cabin (DEMO_MODE only)."""
         w, h = self.target_width, self.target_height
         img = np.zeros((h, w, 3), dtype=np.uint8)
 
@@ -147,32 +252,44 @@ class CameraStream:
 
         return img
 
+    def _read_frame(self) -> np.ndarray | None:
+        if self.synthetic_mode:
+            time.sleep(1.0 / self.fps)
+            return self._generate_synthetic_frame(time.perf_counter())
+
+        if self.cap is None:
+            if time.monotonic() - self._last_open_attempt >= self.REOPEN_INTERVAL_SEC:
+                self._init_capture()
+            else:
+                time.sleep(0.05)
+            return None
+
+        ret, raw = self.cap.read()
+        if ret and raw is not None:
+            self._read_failures = 0
+            return raw
+
+        self._read_failures += 1
+        if self._read_failures >= self.MAX_CONSECUTIVE_READ_FAILURES:
+            print(f"[CameraStream] {self._read_failures} consecutive read failures -> reopening.", flush=True)
+            self._read_failures = 0
+            self._release_capture()
+            self.open_error = "Mất kết nối camera, đang thử kết nối lại"
+        time.sleep(0.02)
+        return None
+
     def _update(self):
         while self.running:
-            frame = None
-            if not self.synthetic_mode and self.cap and self.cap.isOpened():
-                ret, raw = self.cap.read()
-                if ret and raw is not None:
-                    frame = raw
-                else:
-                    time.sleep(0.01)
-
-            t_now = time.perf_counter()
+            frame = self._read_frame()
             if frame is None:
-                # Use synthetic fallback or wait
-                frame = self._generate_synthetic_frame(t_now)
+                continue
 
+            t_now = time.monotonic()
             self.frame_idx += 1
-
-            # Put in ring buffer (drop oldest)
             with self.buffer_lock:
                 self.ring_buffer.append(FrameData(self.frame_idx, t_now, frame))
-
-            # Put in RAM circular buffer
-            self.circular_ram.append(self.frame_idx, t_now, frame)
-
-            # Cap grabbing loop at ~30-35 Hz
-            time.sleep(0.02)
+            self.health.update(frame, t_now)
+            self.evidence.append_frame(t_now, frame)
 
     def read(self) -> FrameData | None:
         """Reads the newest available frame data."""
@@ -181,22 +298,12 @@ class CameraStream:
                 return None
             return self.ring_buffer[-1]
 
-    def export_clip(self, output_path: str, duration_sec: float = 5.0) -> bool:
-        """Export clip from RAM buffer."""
-        frames_count = int(duration_sec * self.fps)
-        return self.circular_ram.export_clip(output_path, fps=float(self.fps))
-
     def stop(self):
         """Stop grabbing thread and release the physical webcam (turns off camera LED)."""
         self.running = False
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=2.0)
-        if self.cap is not None:
-            try:
-                self.cap.release()
-            except Exception:
-                pass
-            self.cap = None
+        self._release_capture()
         with self.buffer_lock:
             self.ring_buffer.clear()
         print(f"[CameraStream] Released source {self.src}", flush=True)

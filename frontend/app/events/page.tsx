@@ -248,7 +248,7 @@ function EventDetailsDrawer({
 }
 
 export default function EventLogPage() {
-  const { events, addSafetyEvent } = useCabinGuard();
+  const { events, refreshEvents } = useCabinGuard();
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -297,53 +297,9 @@ export default function EventLogPage() {
     setIsRefreshing(true);
     setFetchError(null);
     try {
-      const data = await apiClient.getEvents(50, 0);
-      if (data && data.length > 0) {
-        data.forEach((be) => {
-          const behavior: SafetyEventRecord['behavior'] =
-            be.event_type === 'MICROSLEEP'
-              ? 'Vi giấc ngủ'
-              : be.event_type === 'YAWN'
-              ? 'Ngáp'
-              : be.event_type === 'PHONE_USE'
-              ? 'Dùng điện thoại'
-              : be.event_type === 'UNBELTED'
-              ? 'Không cài dây an toàn'
-              : 'Rời mắt khỏi đường';
-
-          const scenarioType: SimulationScenario =
-            be.event_type === 'MICROSLEEP'
-              ? 'drowsy'
-              : be.event_type === 'YAWN'
-              ? 'yawning'
-              : be.event_type === 'PHONE_USE'
-              ? 'phone'
-              : be.event_type === 'UNBELTED'
-              ? 'unbelted'
-              : 'distracted';
-
-          addSafetyEvent({
-            id: `EVT-${be.id.toString().padStart(4, '0')}`,
-            timestamp: be.timestamp.includes('T') ? be.timestamp.split('T')[1].slice(0, 8) : be.timestamp,
-            dateStr: be.timestamp.includes('T') ? be.timestamp.split('T')[0] : '2026-10-27',
-            behavior,
-            severity: be.severity === 'HIGH' ? 'DANGER' : 'WARN',
-            source: 'Webcam Live',
-            backend: 'PyTorch FP32',
-            ear: Number(be.metrics?.ear ?? 0.22),
-            mar: Number(be.metrics?.mar ?? 0.18),
-            perclos: Number(be.metrics?.perclos ?? 0.05),
-            yaw: Number(be.metrics?.yaw ?? 0.0),
-            pitch: Number(be.metrics?.pitch ?? 0.0),
-            roll: Number(be.metrics?.roll ?? 0.0),
-            durationSec: 2.0,
-            occupantCount: Number(be.metrics?.occupants_count ?? 1),
-            seatbeltStatus: 'Đã thắt',
-            metricsSummary: be.reason,
-            scenarioType,
-          });
-        });
-      }
+      // Throws when the backend is unreachable so the error banner below is shown
+      await apiClient.getEvents(1, 0);
+      await refreshEvents();
       setExportNotice('Đã đồng bộ danh sách sự kiện từ SQLite Database!');
       setTimeout(() => setExportNotice(null), 3000);
     } catch (err) {

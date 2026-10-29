@@ -8,6 +8,7 @@ import io
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -45,11 +46,20 @@ class ApiTestCase(unittest.TestCase):
         cls._tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls._orig_db = main_module.db
         main_module.db = DatabaseManager(os.path.join(cls._tmpdir.name, "test.db"))
+        # ...nor the real data/events & data/snapshots folders
+        cls._orig_dirs = (main_module.EVENTS_DIR, main_module.SNAPSHOTS_DIR, dict(main_module.MEDIA_DIRS))
+        main_module.EVENTS_DIR = os.path.join(cls._tmpdir.name, "events")
+        main_module.SNAPSHOTS_DIR = os.path.join(cls._tmpdir.name, "snapshots")
+        os.makedirs(main_module.EVENTS_DIR)
+        os.makedirs(main_module.SNAPSHOTS_DIR)
+        main_module.MEDIA_DIRS.update({"events": main_module.EVENTS_DIR, "snapshots": main_module.SNAPSHOTS_DIR})
         cls.client = TestClient(app)
 
     @classmethod
     def tearDownClass(cls):
         main_module.db = cls._orig_db
+        main_module.EVENTS_DIR, main_module.SNAPSHOTS_DIR, media_dirs = cls._orig_dirs
+        main_module.MEDIA_DIRS.update(media_dirs)
         cls._tmpdir.cleanup()
 
 
@@ -236,6 +246,82 @@ class TestWebSocketGuard(ApiTestCase):
                 f"/ws/monitor?mode=client&ticket={ticket}", headers={"origin": TEST_ORIGIN}
             ):
                 pass
+
+
+class TestDemoModeGating(ApiTestCase):
+    def test_simulated_endpoints_hidden_when_demo_off(self):
+        self.assertFalse(settings.demo_mode)
+        for path, body in [
+            ("/api/engine/switch", {"engine": "TensorRT FP16"}),
+            ("/api/benchmark/run", {}),
+            ("/api/video/analyze", {"sample_id": "sample-1"}),
+        ]:
+            self.assertEqual(self.client.post(path, json=body, headers=AUTH).status_code, 404, path)
+        self.assertFalse(self.client.get("/api/system/status", headers=AUTH).json()["demo_mode"])
+
+    def test_simulated_endpoints_available_in_demo(self):
+        settings.demo_mode = True
+        try:
+            res = self.client.post("/api/engine/switch", json={"engine": "PyTorch FP32"}, headers=AUTH)
+            self.assertEqual(res.status_code, 200)
+            self.assertTrue(self.client.get("/api/system/status", headers=AUTH).json()["demo_mode"])
+        finally:
+            settings.demo_mode = False
+
+
+class TestSessionIsolation(ApiTestCase):
+    def test_sessions_have_independent_fsm_and_receive_settings(self):
+        a, b = main_module.new_session(), main_module.new_session()
+        try:
+            self.assertIsNot(a.fsm, b.fsm)
+            self.assertIsNot(a.dms, b.dms)
+            res = self.client.put("/api/settings", json={"ear_threshold": 0.27}, headers=AUTH)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(a.fsm.ear_threshold, 0.27)
+            self.assertEqual(b.fsm.ear_threshold, 0.27)
+        finally:
+            main_module.drop_session(a)
+            main_module.drop_session(b)
+
+    def test_calibration_thresholds_are_bounded_and_persisted(self):
+        payload = {"profile_name": "Bound", "baseline_ear": 0.5, "baseline_mar": 0.5,
+                   "baseline_yaw": 0, "baseline_pitch": 0}
+        data = self.client.post("/api/calibration/apply", json=payload, headers=AUTH).json()
+        self.assertLessEqual(data["active_thresholds"]["ear_threshold"], 0.35)
+        self.assertLessEqual(data["active_thresholds"]["yawn_mar_threshold"], 1.0)
+        persisted = self.client.get("/api/settings", headers=AUTH).json()
+        self.assertEqual(persisted["ear_threshold"], data["active_thresholds"]["ear_threshold"])
+
+
+class TestCameraFaultEndToEnd(ApiTestCase):
+    """A covered browser webcam (black frames) must surface as CAMERA_FAULT and be recorded once."""
+
+    def test_black_frames_raise_camera_fault_event(self):
+        black = _jpeg_data_url(320, 240)  # uniform image == covered lens
+        with TestClient(app) as client:  # runs lifespan: model + clip recorder
+            ticket = client.post("/api/ws/ticket", headers=AUTH).json()["ticket"]
+            codes = []
+            with client.websocket_connect(
+                f"/ws/monitor?mode=client&ticket={ticket}", headers={"origin": TEST_ORIGIN}
+            ) as ws:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and "CAMERA_FAULT" not in codes:
+                    ws.send_json({"action": "frame", "image": black})
+                    msg = ws.receive_json()
+                    codes.append((msg.get("state") or {}).get("code"))
+                    time.sleep(0.05)
+            self.assertIn("CAMERA_FAULT", codes)
+            # The server closes the episode in its disconnect handler, shortly after the client leaves
+            deadline = time.monotonic() + 5.0
+            while True:
+                events = client.get("/api/events", headers=AUTH).json()
+                faults = [e for e in events if e["event_type"] == "CAMERA_FAULT"]
+                if (faults and faults[0]["ended_at"]) or time.monotonic() > deadline:
+                    break
+                time.sleep(0.1)
+            self.assertEqual(len(faults), 1)
+            self.assertIsNotNone(faults[0]["ended_at"], "episode must be closed on disconnect")
+            self.assertIsNotNone(faults[0]["snapshot_url"])
 
 
 class TestFrameDecoding(unittest.TestCase):

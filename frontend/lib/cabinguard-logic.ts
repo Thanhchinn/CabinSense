@@ -88,7 +88,15 @@ export interface SafetyEventRecord {
   id: string;
   timestamp: string; // HH:MM:SS
   dateStr: string; // DD/MM/YYYY
-  behavior: 'Vi giấc ngủ' | 'Buồn ngủ' | 'Ngáp' | 'Rời mắt khỏi đường' | 'Dùng điện thoại' | 'Không cài dây an toàn';
+  behavior:
+    | 'Vi giấc ngủ'
+    | 'Buồn ngủ'
+    | 'Ngáp'
+    | 'Rời mắt khỏi đường'
+    | 'Dùng điện thoại'
+    | 'Không cài dây an toàn'
+    | 'Mất dấu tài xế'
+    | 'Lỗi camera';
   severity: 'DANGER' | 'WARN';
   source: 'Webcam Live' | 'Video Upload';
   backend: BackendEngine;
@@ -103,6 +111,13 @@ export interface SafetyEventRecord {
   seatbeltStatus: string;
   metricsSummary: string;
   scenarioType: SimulationScenario;
+  /** Backend events only: absolute time (ISO, UTC) the event started */
+  occurredAt?: string;
+  /** Backend events only: the condition is still ongoing (episode not closed yet) */
+  ongoing?: boolean;
+  /** Backend events only: short-lived signed media links, relative to the backend URL */
+  snapshotUrl?: string | null;
+  clipUrl?: string | null;
 }
 
 /**
@@ -402,7 +417,8 @@ export interface LivePersonKeypoints {
   role: 'driver' | 'passenger';
   bbox: [number, number, number, number]; // [x1, y1, x2, y2]
   keypoints: Array<[number, number, number]>; // 17 COCO keypoints: [x, y, v]
-  seatbeltOk: boolean;
+  /** null = unknown (seatbelt detection not implemented yet) */
+  seatbeltOk: boolean | null;
   action?: string;
 }
 
@@ -444,7 +460,9 @@ export interface LiveTelemetryPayload {
   latestEvent?: SafetyEventRecord;
   /** JPEG data URL of the camera frame processed by the backend (data:image/jpeg;base64,...) */
   frame?: string | null;
-  frameSize?: { width: number; height: number };
+  frameSize?: { width: number; height: number } | null;
   videoSource?: string;
+  /** false while the backend reports a camera fault (no signal, covered, frozen) */
+  cameraOk?: boolean;
 }
 

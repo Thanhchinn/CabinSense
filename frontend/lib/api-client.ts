@@ -26,6 +26,7 @@ export const SystemStatusSchema = z.object({
   driver_state: z.string(),
   driver_detected: z.boolean(),
   active_engine: z.string().default('PyTorch FP32'),
+  demo_mode: z.boolean().default(false),
 });
 export type SystemStatus = z.infer<typeof SystemStatusSchema>;
 
@@ -115,6 +116,9 @@ export const BackendEventItemSchema = z.object({
   metrics_json: z.string().nullable().optional(),
   metrics: z.record(z.string(), z.any()).default({}),
   telemetry_series: z.array(z.record(z.string(), z.any())).default([]),
+  // Episode end; null while the condition is still ongoing
+  ended_at: z.string().nullable().optional(),
+  duration_sec: z.number().nullable().optional(),
   // Short-lived signed links, relative to BACKEND_BASE
   video_clip_url: z.string().nullable().optional(),
   snapshot_url: z.string().nullable().optional(),

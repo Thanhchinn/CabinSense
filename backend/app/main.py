@@ -19,6 +19,7 @@ Provides:
 import os
 import io
 import re
+import sys
 import time
 import json
 import uuid
@@ -48,11 +49,17 @@ from app.security import (
     verify_media_signature,
     ws_tickets,
 )
-from app.core.camera import CameraStream
-from app.core.fsm import SafetyFSM
-from app.cv.dms import FacialLandmarksSynthesizer, PerclosTracker
-from app.cv.oms import OccupantAnalyzer
-from app.database import DatabaseManager
+from app.core.camera import CameraHealthMonitor, CameraStream, JpegRingBuffer
+from app.core.pipeline import PipelineSession, SharedCameraPipeline, state_payload
+from app.core.recorder import ClipJob, ClipRecorder
+from app.core.retention import run_retention
+from app.database import DatabaseManager, utc_now
+
+# A Windows console redirected to a file defaults to cp1252, where any Vietnamese log line raises
+# UnicodeEncodeError and kills the server: force UTF-8 output.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 # Base directories
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -66,19 +73,40 @@ os.makedirs(SNAPSHOTS_DIR, exist_ok=True)
 
 # JPEG quality for frames streamed to dashboard (local network, ~25-40KB/frame)
 STREAM_JPEG_QUALITY = 70
+# While the camera is faulty, status updates are pushed at this rate
+FAULT_REPORT_INTERVAL_SEC = 0.2
+# While the operator has stopped the server camera, viewers are reminded at this rate
+CAMERA_STOPPED_REPORT_INTERVAL_SEC = 1.0
+
+# Settings column -> SafetyFSM attribute
+FSM_SETTING_MAP = {
+    "ear_threshold": "ear_threshold",
+    "microsleep_sec": "microsleep_duration",
+    "yawn_mar_threshold": "yawn_mar_threshold",
+    "yawn_sec": "yawn_duration",
+    "perclos_threshold": "perclos_threshold",
+    "yaw_limit": "yaw_threshold",
+    "pitch_limit": "pitch_down_threshold",
+}
 
 # Global State Singletons
 db = DatabaseManager()
 camera_stream: CameraStream | None = None
-camera_source: Any = 0
+camera_source: int = 0
 camera_lock = threading.Lock()
 active_clients = 0
+# Connections currently watching the server camera (browser-webcam connections are not counted):
+# the physical camera is released as soon as this drops to 0.
+camera_viewers = 0
 model: YOLO | None = None
-fsm: SafetyFSM | None = None
-landmarks_synth = FacialLandmarksSynthesizer()
-perclos_tracker = PerclosTracker(window_seconds=60)
-occupant_analyzer = OccupantAnalyzer(is_lhd=True)
+model_lock = threading.Lock()
 current_engine: str = "PyTorch FP32"
+# Thresholds applied to every pipeline session (new and running)
+fsm_thresholds: dict[str, float] = {}
+sessions_lock = threading.Lock()
+live_sessions: set[PipelineSession] = set()
+shared_camera_pipeline: SharedCameraPipeline | None = None
+clip_recorder: ClipRecorder | None = None
 
 # Performance metrics
 global_stats = {
@@ -89,6 +117,36 @@ global_stats = {
 }
 
 
+def new_session() -> PipelineSession:
+    session = PipelineSession(model, model_lock, dict(fsm_thresholds))
+    with sessions_lock:
+        live_sessions.add(session)
+    return session
+
+
+def drop_session(session: PipelineSession):
+    with sessions_lock:
+        live_sessions.discard(session)
+
+
+def apply_fsm_thresholds(updates: dict[str, float]):
+    fsm_thresholds.update(updates)
+    with sessions_lock:
+        sessions = list(live_sessions)
+    for session in sessions:
+        session.apply_thresholds(updates)
+
+
+def get_shared_camera_pipeline() -> SharedCameraPipeline:
+    global shared_camera_pipeline
+    with sessions_lock:
+        if shared_camera_pipeline is None:
+            session = PipelineSession(model, model_lock, dict(fsm_thresholds))
+            live_sessions.add(session)
+            shared_camera_pipeline = SharedCameraPipeline(session)
+        return shared_camera_pipeline
+
+
 # --- Camera lifecycle helpers (on-demand open / release) ---
 
 def start_camera() -> CameraStream:
@@ -97,7 +155,14 @@ def start_camera() -> CameraStream:
     with camera_lock:
         if camera_stream is None or not camera_stream.is_running:
             print(f"[CabinGuard AI] Opening camera source {camera_source}...", flush=True)
-            camera_stream = CameraStream(src=camera_source, target_width=640, target_height=480, fps=30)
+            camera_stream = CameraStream(
+                src=camera_source,
+                target_width=640,
+                target_height=480,
+                fps=30,
+                evidence_seconds=settings.clip_pre_sec + settings.clip_post_sec + 2.0,
+                allow_synthetic=settings.demo_mode,
+            )
             camera_stream.start()
         return camera_stream
 
@@ -112,23 +177,33 @@ def stop_camera():
             camera_stream = None
 
 
+async def retention_loop():
+    max_bytes = settings.max_media_mb * 1024 * 1024
+    while True:
+        try:
+            report = await asyncio.to_thread(
+                run_retention, db, MEDIA_DIRS, settings.data_retention_days, max_bytes
+            )
+            if report.events_deleted_files or report.quota_deleted_files:
+                print(f"[CabinGuard AI] Retention: {report}", flush=True)
+        except Exception as e:
+            print(f"[CabinGuard AI] Retention failed: {e}", flush=True)
+        await asyncio.sleep(settings.retention_interval_sec)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global model, fsm, camera_source
+    global model, camera_source, clip_recorder, shared_camera_pipeline
     print("[CabinGuard AI] Initializing Edge AI Server...", flush=True)
+    if settings.demo_mode:
+        print("[CabinGuard AI] DEMO_MODE is ON: simulated features enabled - NOT for real monitoring.", flush=True)
 
     db_settings = db.get_settings()
     camera_source = db_settings.get("camera_index", 0)
-
-    fsm = SafetyFSM(
-        ear_threshold=db_settings.get("ear_threshold", 0.22),
-        microsleep_duration=db_settings.get("microsleep_sec", 1.5),
-        yawn_mar_threshold=db_settings.get("yawn_mar_threshold", 0.55),
-        yawn_duration=db_settings.get("yawn_sec", 1.2),
-        yaw_threshold=db_settings.get("yaw_limit", 25.0),
-        pitch_down_threshold=db_settings.get("pitch_limit", 18.0),
-        perclos_threshold=db_settings.get("perclos_threshold", 0.15),
-    )
+    fsm_thresholds.clear()
+    fsm_thresholds.update({
+        attr: db_settings[column] for column, attr in FSM_SETTING_MAP.items() if db_settings.get(column) is not None
+    })
 
     if os.path.exists(WEIGHTS_PATH):
         print(f"[CabinGuard AI] Loading YOLOv11-Pose from {WEIGHTS_PATH}...", flush=True)
@@ -141,12 +216,20 @@ async def lifespan(app: FastAPI):
     # Resolve (or generate and print) the API token at startup instead of on the first request.
     _ = settings.effective_api_token
 
+    clip_recorder = ClipRecorder(pre_sec=settings.clip_pre_sec, post_sec=settings.clip_post_sec)
+    retention_task = asyncio.create_task(retention_loop())
+
     # Camera is NOT opened here: it opens on demand when the dashboard connects.
-    print("[CabinGuard AI] Ready. Camera will open when the dashboard presses [Bật Camera].", flush=True)
+    print("[CabinGuard AI] Ready. Camera opens when a dashboard starts monitoring.", flush=True)
 
     yield
 
+    retention_task.cancel()
     stop_camera()
+    clip_recorder.stop()
+    with sessions_lock:
+        live_sessions.clear()
+        shared_camera_pipeline = None
     print("[CabinGuard AI] Server stopped cleanly.", flush=True)
 
 
@@ -162,6 +245,12 @@ app.add_middleware(
 
 # Every route registered on this router requires the Bearer API token.
 protected = APIRouter(dependencies=[Depends(require_api_token)])
+
+
+def require_demo_mode() -> None:
+    """Simulated features (canned results) must never be served when monitoring for real."""
+    if not settings.demo_mode:
+        raise HTTPException(status_code=404, detail="Tính năng mô phỏng chỉ khả dụng khi bật DEMO_MODE")
 
 MEDIA_DIRS = {"events": EVENTS_DIR, "snapshots": SNAPSHOTS_DIR}
 MEDIA_FILENAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,128}\.(mp4|jpg)$")
@@ -222,6 +311,7 @@ class SystemStatusResponse(BaseModel):
     driver_state: str
     driver_detected: bool
     active_engine: str = "PyTorch FP32"
+    demo_mode: bool = False
 
 
 class EngineSwitchRequest(BaseModel):
@@ -301,6 +391,9 @@ class EventItemResponse(BaseModel):
     metrics_json: str | None = None
     metrics: dict[str, Any] = {}
     telemetry_series: list[dict[str, Any]] = []
+    # Episode end; None while the condition is still ongoing
+    ended_at: str | None = None
+    duration_sec: float | None = None
     # Short-lived signed URLs (relative to the backend base URL) for <img>/<video>
     video_clip_url: str | None = None
     snapshot_url: str | None = None
@@ -355,6 +448,7 @@ def get_system_status() -> SystemStatusResponse:
         driver_state=global_stats["last_state"],
         driver_detected=global_stats["driver_detected"],
         active_engine=current_engine,
+        demo_mode=settings.demo_mode,
     )
 
 
@@ -372,17 +466,27 @@ def api_camera_start() -> CameraActionResponse:
 @protected.post("/api/camera/stop", response_model=CameraActionResponse)
 def api_camera_stop() -> CameraActionResponse:
     stop_camera()
+    # The monitored episode (if any) ends with the camera; viewers are told the camera is off.
+    reset_shared_camera_pipeline()
     return CameraActionResponse(status="stopped")
+
+
+def switch_camera(source: int):
+    """Switches the server camera, persists the choice and restarts capture if it was running."""
+    global camera_source
+    was_running = camera_stream is not None
+    camera_source = source
+    db.update_settings({"camera_index": source})
+    stop_camera()
+    # A different camera means a different scene: start the FSM / episodes from scratch
+    reset_shared_camera_pipeline()
+    if was_running:
+        start_camera()
 
 
 @protected.post("/api/camera/source", response_model=CameraActionResponse)
 def switch_camera_source(req: CameraSourceRequest) -> CameraActionResponse:
-    global camera_source
-    was_running = camera_stream is not None
-    camera_source = req.source
-    stop_camera()
-    if was_running:
-        start_camera()
+    switch_camera(req.source)
     return CameraActionResponse(status="success", new_source=str(camera_source))
 
 
@@ -396,19 +500,10 @@ def get_settings() -> SettingsResponse:
 def update_settings(payload: SettingsUpdate) -> SettingsResponse:
     updates = payload.model_dump(exclude_unset=True)
     updated = db.update_settings(updates)
-    if fsm:
-        mapping = {
-            "ear_threshold": "ear_threshold",
-            "microsleep_sec": "microsleep_duration",
-            "yawn_mar_threshold": "yawn_mar_threshold",
-            "yawn_sec": "yawn_duration",
-            "perclos_threshold": "perclos_threshold",
-            "yaw_limit": "yaw_threshold",
-            "pitch_limit": "pitch_down_threshold",
-        }
-        for key, attr in mapping.items():
-            if key in updates:
-                setattr(fsm, attr, updates[key])
+    apply_fsm_thresholds({attr: updates[key] for key, attr in FSM_SETTING_MAP.items() if key in updates})
+    if "camera_index" in updates and updates["camera_index"] != camera_source:
+        switch_camera(updates["camera_index"])
+        updated = db.get_settings()
     return SettingsResponse(**updated) if updated else SettingsResponse()
 
 
@@ -471,20 +566,18 @@ def apply_calibration(req: CalibrationRequest) -> CalibrationApplyResponse:
         pitch=req.baseline_pitch,
         set_active=True,
     )
-    if fsm:
-        fsm.ear_threshold = round(req.baseline_ear * 0.70, 3)
-        fsm.yawn_mar_threshold = round(req.baseline_mar * 2.8, 3)
-    return CalibrationApplyResponse(
-        status="success",
-        profile_id=profile_id,
-        active_thresholds={
-            "ear_threshold": fsm.ear_threshold if fsm else 0.22,
-            "yawn_mar_threshold": fsm.yawn_mar_threshold if fsm else 0.55,
-        },
-    )
+    # Derived thresholds stay within the same safety bounds as manual settings, and are persisted
+    # so they survive a restart.
+    derived = {
+        "ear_threshold": round(min(0.35, max(0.10, req.baseline_ear * 0.70)), 3),
+        "yawn_mar_threshold": round(min(1.0, max(0.30, req.baseline_mar * 2.8)), 3),
+    }
+    db.update_settings(derived)
+    apply_fsm_thresholds({FSM_SETTING_MAP[key]: value for key, value in derived.items()})
+    return CalibrationApplyResponse(status="success", profile_id=profile_id, active_thresholds=derived)
 
 
-@protected.post("/api/engine/switch", response_model=EngineSwitchResponse)
+@protected.post("/api/engine/switch", response_model=EngineSwitchResponse, dependencies=[Depends(require_demo_mode)])
 def switch_engine(req: EngineSwitchRequest) -> EngineSwitchResponse:
     global current_engine
     current_engine = req.engine
@@ -504,17 +597,24 @@ def switch_engine(req: EngineSwitchRequest) -> EngineSwitchResponse:
     )
 
 
-@protected.post("/api/benchmark/run", response_model=BenchmarkResponse)
+@protected.post("/api/benchmark/run", response_model=BenchmarkResponse, dependencies=[Depends(require_demo_mode)])
 async def run_benchmark(req: BenchmarkRequest) -> BenchmarkResponse:
+    if active_clients > 0:
+        raise HTTPException(status_code=409, detail="Không chạy benchmark khi đang giám sát")
+
+    def measure_detection_ms() -> float:
+        dummy = np.zeros((320, 320, 3), dtype=np.uint8)
+        runs = max(1, min(15, req.iterations))
+        t0 = time.perf_counter()
+        for _ in range(runs):
+            with model_lock:
+                model(dummy, imgsz=320, verbose=False)
+        return round(((time.perf_counter() - t0) / runs) * 1000.0, 1)
+
     det_lat = 14.0
     if model:
         try:
-            t0 = time.perf_counter()
-            dummy = np.zeros((320, 320, 3), dtype=np.uint8)
-            runs = min(15, req.iterations)
-            for _ in range(runs):
-                model(dummy, imgsz=320, verbose=False)
-            det_lat = round(((time.perf_counter() - t0) / runs) * 1000.0, 1)
+            det_lat = await asyncio.to_thread(measure_detection_ms)
         except Exception:
             pass
 
@@ -586,7 +686,7 @@ async def run_benchmark(req: BenchmarkRequest) -> BenchmarkResponse:
     )
 
 
-@protected.post("/api/video/analyze", response_model=VideoAnalyzeResponse)
+@protected.post("/api/video/analyze", response_model=VideoAnalyzeResponse, dependencies=[Depends(require_demo_mode)])
 async def analyze_video(req: VideoAnalyzeRequest) -> VideoAnalyzeResponse:
     samples = {
         "sample-1": VideoAnalyzeResponse(
@@ -668,145 +768,93 @@ async def analyze_video(req: VideoAnalyzeRequest) -> VideoAnalyzeResponse:
 app.include_router(protected)
 
 
-# --- Inference pipeline (runs in worker thread so the event loop stays responsive) ---
+# --- Event recording: one DB event per FSM episode, evidence clip encoded in the background ---
 
-def _norm_box(box, w: int, h: int) -> list[float]:
-    return [round(box[0] / w, 4), round(box[1] / h, 4), round(box[2] / w, 4), round(box[3] / h, 4)]
-
-
-def process_frame(frame: np.ndarray) -> dict[str, Any]:
-    """Run YOLO-Pose + DMS + OMS + FSM on one frame. Returns telemetry + raw values."""
-    height, width = frame.shape[:2]
-
-    t0 = time.perf_counter()
-    results = model(frame, imgsz=320, verbose=False, conf=0.30)[0]
-    det_ms = (time.perf_counter() - t0) * 1000
-
-    raw_detections = []
-    if results.boxes is not None and len(results.boxes) > 0:
-        boxes = results.boxes.xyxy.cpu().numpy()
-        kpts = results.keypoints.data.cpu().numpy() if results.keypoints is not None else []
-        for b_idx in range(len(boxes)):
-            k_data = kpts[b_idx] if len(kpts) > b_idx else np.zeros((17, 3))
-            raw_detections.append({"bbox": boxes[b_idx].tolist(), "keypoints": k_data, "track_id": b_idx + 1})
-
-    t1 = time.perf_counter()
-    occupants = occupant_analyzer.analyze_persons(raw_detections, width, height, primary_is_driver=True)
-    driver_occ = next((o for o in occupants if o["role"] == "driver"), None)
-    driver_detected = driver_occ is not None
-
-    ear, mar, perclos = 0.0, 0.0, 0.0
-    yaw = pitch = roll = 0.0
-    gaze_status = "Mất dấu khuôn mặt"
-    landmarks50: list[list[float]] = []
-    phone_detected = bool(driver_occ["phoneDetected"]) if driver_occ else False
-    phones_bbox: list[list[float]] = []
-
-    # Run high-precision DMS via MediaPipe FaceLandmarker (EAR, MAR, Head Pose, 50 Landmarks)
-    dms_res = landmarks_synth.process_frame(
-        frame=frame,
-        t_now=time.time(),
-        ear_thresh=fsm.ear_threshold if fsm else 0.22,
-    )
-
-    if dms_res["face_detected"]:
-        driver_detected = True
-        ear = dms_res["ear"]
-        mar = dms_res["mar"]
-        perclos = dms_res["perclos_60s_pct"]
-        yaw = dms_res["head_pose"]["yaw"]
-        pitch = dms_res["head_pose"]["pitch"]
-        roll = dms_res["head_pose"]["roll"]
-        gaze_status = dms_res["head_pose"]["gaze_status"]
-        landmarks50 = dms_res.get("landmarks_50", [])
-
-    if driver_detected and raw_detections and phone_detected:
-        k = raw_detections[0]["keypoints"]
-        rw = k[10, :2]
-        phones_bbox.append(_norm_box([rw[0] - 25, rw[1] - 40, rw[0] + 25, rw[1] + 40], width, height))
-
-    fsm_res = fsm.update(
-        driver_detected=driver_detected, ear=ear, mar=mar, yaw=yaw, pitch=pitch,
-        roll=roll, perclos=perclos, phone_detected=phone_detected,
-    )
-    kpt_ms = (time.perf_counter() - t1) * 1000
-
-    persons17 = []
-    for occ in occupants:
-        persons17.append({
-            "trackId": occ["trackId"],
-            "role": "driver" if occ["role"] == "driver" else "passenger",
-            "bbox": _norm_box(occ["bbox"], width, height),
-            "keypoints": [
-                [round(kp["x"] / width, 4), round(kp["y"] / height, 4), kp["confidence"]]
-                for kp in occ["keypoints"]
-            ],
-            "seatbeltOk": bool(occ["seatbeltFastened"]),
-            "action": occ["occupantStatus"],
-        })
-
-    driver_box = _norm_box(driver_occ["bbox"], width, height) if driver_occ else None
-    if driver_box is None and landmarks50:
-        xs = [pt[0] for pt in landmarks50]
-        ys = [pt[1] for pt in landmarks50]
-        driver_box = [
-            max(0.0, round(min(xs) - 0.06, 4)),
-            max(0.0, round(min(ys) - 0.10, 4)),
-            min(1.0, round(max(xs) + 0.06, 4)),
-            min(1.0, round(max(ys) + 0.08, 4)),
-        ]
-    level_map = {"SAFE": "SAFE", "WARNING": "WARN", "CRITICAL": "DANGER", "NO_FACE": "WARN"}
-
+def _event_metrics(raw: dict[str, Any] | None) -> dict[str, Any]:
+    if not raw:
+        return {}
     return {
-        "fsm": fsm_res,
-        "raw": {"ear": ear, "mar": mar, "perclos": perclos, "yaw": yaw, "pitch": pitch, "roll": roll,
-                "phone": phone_detected, "occupants": len(occupants), "driver": driver_detected},
-        "det_ms": det_ms,
-        "kpt_ms": kpt_ms,
-        "payload_core": {
-            "state": {"level": level_map.get(fsm_res["state"], "SAFE"), "code": fsm_res["state"],
-                      "bannerText": fsm_res["reason"]},
-            "dms": {
-                "faceDetected": driver_detected,
-                "ear": round(ear, 3),
-                "earThreshold": fsm.ear_threshold if fsm else 0.22,
-                "perclos60sPct": round(perclos * 100.0, 1),
-                "mar": round(mar, 3),
-                "headPose": {"yaw": round(yaw, 1), "pitch": round(pitch, 1), "roll": round(roll, 1),
-                             "gazeStatus": gaze_status},
-                "landmarks50": landmarks50,
-                "driverBbox": driver_box,
-            },
-            "oms": {
-                "totalOccupants": len(occupants),
-                "persons17kpts": persons17,
-                "phonesBbox": phones_bbox,
-            },
-        },
+        "ear": round(raw["ear"], 3), "mar": round(raw["mar"], 3), "perclos": round(raw["perclos"], 3),
+        "yaw": round(raw["yaw"], 1), "pitch": round(raw["pitch"], 1), "roll": round(raw["roll"], 1),
+        "occupants_count": raw["occupants"], "phone_detected": raw["phone"],
     }
 
 
-def record_event(fsm_res: dict[str, Any], raw: dict[str, Any], frame: np.ndarray, cam: CameraStream | None = None):
-    event_name = fsm_res["event_type"]
+def _open_event(
+    session: PipelineSession,
+    fsm_res: dict[str, Any],
+    raw: dict[str, Any] | None,
+    frame: np.ndarray | None,
+    evidence: JpegRingBuffer | None,
+    event_time: float,
+):
     # Random names: media must not be enumerable from event type + timestamp.
     media_id = uuid.uuid4().hex
-    clip_filename = f"{media_id}.mp4"
-    snapshot_filename = f"{media_id}.jpg"
-    saved_clip = cam.export_clip(os.path.join(EVENTS_DIR, clip_filename), duration_sec=5.0) if cam is not None else False
-    cv2.imwrite(os.path.join(SNAPSHOTS_DIR, snapshot_filename), frame)
-    db.log_safety_event(
-        event_type=event_name,
+    snapshot_path = None
+    if frame is not None and cv2.imwrite(os.path.join(SNAPSHOTS_DIR, f"{media_id}.jpg"), frame):
+        snapshot_path = f"/data/snapshots/{media_id}.jpg"
+
+    event_id = db.log_safety_event(
+        event_type=fsm_res["event_type"],
         severity=fsm_res["severity"],
         reason=fsm_res["reason"],
-        metrics={
-            "ear": round(raw["ear"], 3), "mar": round(raw["mar"], 3), "perclos": round(raw["perclos"], 3),
-            "yaw": round(raw["yaw"], 1), "pitch": round(raw["pitch"], 1), "roll": round(raw["roll"], 1),
-            "occupants_count": raw["occupants"], "phone_detected": raw["phone"],
-        },
-        video_clip_path=f"/data/events/{clip_filename}" if saved_clip else None,
-        snapshot_path=f"/data/snapshots/{snapshot_filename}",
+        metrics=_event_metrics(raw),
+        video_clip_path=None,
+        snapshot_path=snapshot_path,
     )
-    print(f"[CabinGuard AI] Logged Event: {event_name} -> {snapshot_filename}", flush=True)
+    session.open_event_id = event_id
+
+    if evidence is not None and clip_recorder is not None:
+        clip_filename = f"{media_id}.mp4"
+
+        def on_clip_done(eid: int, path: str | None):
+            if path:
+                db.set_event_clip(eid, f"/data/events/{clip_filename}")
+
+        clip_recorder.schedule(ClipJob(
+            event_id=event_id,
+            buffer=evidence,
+            event_time=event_time,
+            output_path=os.path.join(EVENTS_DIR, clip_filename),
+            on_done=on_clip_done,
+        ))
+    print(f"[CabinGuard AI] Event #{event_id} {fsm_res['event_type']} opened", flush=True)
+
+
+def handle_fsm_events(
+    session: PipelineSession,
+    fsm_res: dict[str, Any],
+    raw: dict[str, Any] | None,
+    frame: np.ndarray | None,
+    evidence: JpegRingBuffer | None,
+    event_time: float,
+):
+    """Closes the finished episode's event and opens a new one when the FSM starts an episode."""
+    with session.lock:
+        if fsm_res["episode_closed"] and session.open_event_id is not None:
+            db.close_event(session.open_event_id, utc_now())
+            session.open_event_id = None
+        if fsm_res["should_trigger_event"] and fsm_res["event_type"]:
+            _open_event(session, fsm_res, raw, frame, evidence, event_time)
+
+
+def close_session_event(session: PipelineSession):
+    with session.lock:
+        if session.open_event_id is not None:
+            db.close_event(session.open_event_id, utc_now())
+            session.open_event_id = None
+
+
+def reset_shared_camera_pipeline():
+    """Last server-camera viewer left: close its open episode and start fresh next time."""
+    global shared_camera_pipeline
+    with sessions_lock:
+        shared = shared_camera_pipeline
+        shared_camera_pipeline = None
+        if shared is not None:
+            live_sessions.discard(shared.session)
+    if shared is not None:
+        close_session_event(shared.session)
 
 
 def encode_jpeg(frame: np.ndarray) -> str | None:
@@ -816,8 +864,8 @@ def encode_jpeg(frame: np.ndarray) -> str | None:
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 
-def decode_client_frame(data_url: str) -> np.ndarray | None:
-    """Decode a browser JPEG frame defensively: the image size is read from the header
+def decode_client_jpeg(data_url: str) -> bytes | None:
+    """Validate a browser JPEG frame defensively: the image size is read from the header
     before full decoding, so a tiny file declaring a huge resolution is rejected."""
     _, _, encoded = data_url.rpartition(",")
     try:
@@ -830,7 +878,18 @@ def decode_client_frame(data_url: str) -> np.ndarray | None:
         return None
     if width <= 0 or height <= 0 or width * height > settings.max_frame_pixels:
         return None
+    return img_bytes
+
+
+def decode_client_frame(data_url: str) -> np.ndarray | None:
+    img_bytes = decode_client_jpeg(data_url)
+    if img_bytes is None:
+        return None
     return cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
+
+
+def _json_default(o: Any) -> Any:
+    return float(o) if hasattr(o, "__float__") else str(o)
 
 
 # --- WebSocket Telemetry Stream ---
@@ -841,7 +900,7 @@ async def monitor_telemetry_ws(
     mode: Literal["auto", "client", "server"] = "auto",
     ticket: str | None = None,
 ):
-    global active_clients
+    global active_clients, camera_viewers
     # CORS does not apply to WebSockets: check Origin and a one-time ticket before accepting.
     # Closing before accept() rejects the handshake with HTTP 403.
     if not is_origin_allowed(websocket) or not ws_tickets.consume(ticket):
@@ -861,6 +920,14 @@ async def monitor_telemetry_ws(
 
     client_frame_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=2)
     disconnected = asyncio.Event()
+    # The listener (pong) and the stream loop both write to this socket: concurrent sends on one
+    # WebSocket can interleave or raise, so every send goes through this lock.
+    send_lock = asyncio.Lock()
+
+    async def send_json(message: dict[str, Any]):
+        text = json.dumps(message, default=_json_default)
+        async with send_lock:
+            await websocket.send_text(text)
 
     async def client_listener():
         try:
@@ -872,7 +939,7 @@ async def monitor_telemetry_ws(
                     data = json.loads(msg)
                     action = data.get("action")
                     if action == "ping":
-                        await websocket.send_text(json.dumps({"action": "pong"}))
+                        await send_json({"action": "pong"})
                     elif action == "frame" and isinstance(data.get("image"), str):
                         if client_frame_queue.full():
                             try:
@@ -889,69 +956,145 @@ async def monitor_telemetry_ws(
 
     listen_task = asyncio.create_task(client_listener())
 
+    evidence_seconds = settings.clip_pre_sec + settings.clip_post_sec + 2.0
     prev_time = time.time()
     frame_count = 0
+    frame_seq = 0  # monotonically increasing id sent to the client
     fps = 0.0
     last_frame_idx = -1
+    last_fault_report = 0.0
+    last_stopped_report = 0.0
     cam_started = False
+
+    def release_camera_viewer() -> bool:
+        """Stops counting this connection as a camera viewer; True if it was the last one."""
+        global camera_viewers
+        nonlocal cam_started
+        if not cam_started:
+            return False
+        cam_started = False
+        camera_viewers = max(0, camera_viewers - 1)
+        return camera_viewers == 0
     is_client_streaming = (mode == "client")
+    client_session: PipelineSession | None = None
+    client_evidence = JpegRingBuffer(max_seconds=evidence_seconds)
+    client_health = CameraHealthMonitor()
 
     try:
+        if model is None:
+            await send_json({
+                "type": "error", "code": "MODEL_NOT_LOADED",
+                "message": "Máy chủ AI chưa nạp được mô hình nhận diện",
+            })
+            return
+
         # Brief pause to see if client streams browser frames right away
         if not is_client_streaming:
             await asyncio.sleep(0.12)
 
         while not disconnected.is_set():
             t_start = time.perf_counter()
-            frame = None
+            frame: np.ndarray | None = None
+            jpeg_bytes: bytes | None = None
+            frame_obj = None
             source_type = "webcam"
 
-            # 1. Check if client is pushing frames from browser webcam
+            # 1. Browser webcam: client pushes JPEG frames
             if not client_frame_queue.empty():
-                client_img_b64 = client_frame_queue.get_nowait()
                 is_client_streaming = True
-                frame = await asyncio.to_thread(decode_client_frame, client_img_b64)
+                # Switched from the server camera to the browser webcam: release the device
+                if release_camera_viewer():
+                    reset_shared_camera_pipeline()
+                    await asyncio.to_thread(stop_camera)
+                jpeg_bytes = await asyncio.to_thread(decode_client_jpeg, client_frame_queue.get_nowait())
+                if jpeg_bytes is not None:
+                    frame = await asyncio.to_thread(
+                        cv2.imdecode, np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR
+                    )
                 source_type = "Webcam trình duyệt"
 
-            # 2. If client is not pushing frames, use server hardware webcam stream
-            if frame is None and not is_client_streaming:
+            if is_client_streaming:
+                if frame is None or jpeg_bytes is None:
+                    await asyncio.sleep(0.01)
+                    continue
+                if client_session is None:
+                    client_session = await asyncio.to_thread(new_session)
+                session, evidence, fresh = client_session, client_evidence, True
+                t_mono = time.monotonic()
+                client_evidence.append_jpeg(t_mono, jpeg_bytes)
+                client_health.update(frame, t_mono)
+                health = client_health.status(t_mono)
+            # 2. Server camera (shared by every viewer)
+            else:
                 if not cam_started:
-                    await asyncio.to_thread(start_camera)
                     cam_started = True
-
+                    camera_viewers += 1
+                    await asyncio.to_thread(start_camera)
                 cam = camera_stream
-                if cam is None or not cam.is_running or model is None:
-                    await asyncio.sleep(0.04)
+                if cam is None or not cam.is_running:
+                    # Stopped by the operator (POST /api/camera/stop): say so instead of going silent
+                    if time.perf_counter() - last_stopped_report >= CAMERA_STOPPED_REPORT_INTERVAL_SEC:
+                        last_stopped_report = time.perf_counter()
+                        await send_json({
+                            "frameId": frame_seq,
+                            "timestamp": round(time.time(), 3),
+                            "perf": {"fps": 0.0, "totalMs": 0.0, "detMs": 0.0, "kptMs": 0.0,
+                                     "stgcnMs": 0.0, "engine": current_engine},
+                            "state": {"level": "WARN", "code": "CAMERA_STOPPED",
+                                      "bannerText": "Camera máy chủ đang tắt – KHÔNG giám sát tài xế"},
+                            "frame": None,
+                            "frameSize": None,
+                            "videoSource": "webcam",
+                            "cameraOk": False,
+                        })
+                    await asyncio.sleep(0.1)
                     continue
-
+                shared = await asyncio.to_thread(get_shared_camera_pipeline)
+                session, evidence, fresh = shared.session, cam.evidence, True
+                health = cam.health_status()
                 frame_obj = cam.read()
-                if frame_obj is None or frame_obj.image is None or frame_obj.index == last_frame_idx:
-                    await asyncio.sleep(0.005)
+                if health.ok:
+                    if frame_obj is None or frame_obj.image is None or frame_obj.index == last_frame_idx:
+                        await asyncio.sleep(0.005)
+                        continue
+                    last_frame_idx = frame_obj.index
+                    frame = frame_obj.image
+                    source_type = cam.source_type
+                else:
+                    frame = frame_obj.image if frame_obj is not None else None
+
+            # 3. Camera fault: monitoring is impossible -> raise it as a safety state, never hide it
+            if not health.ok:
+                if time.perf_counter() - last_fault_report < FAULT_REPORT_INTERVAL_SEC:
+                    await asyncio.sleep(0.05)
                     continue
-                last_frame_idx = frame_obj.index
-                frame = frame_obj.image
-                source_type = cam.source_type
-            elif frame is None and is_client_streaming:
-                await asyncio.sleep(0.01)
-                continue
+                last_fault_report = time.perf_counter()
+                fsm_res = await asyncio.to_thread(session.report_camera_fault, health.reason or "Lỗi camera")
+                raw = None
+                payload_core: dict[str, Any] = {"state": state_payload(fsm_res)}
+                det_ms = kpt_ms = 0.0
+                driver_detected = False
+            else:
+                if is_client_streaming:
+                    result = await asyncio.to_thread(session.process, frame)
+                else:
+                    result, fresh = await asyncio.to_thread(shared.process, frame_obj)
+                fsm_res = result["fsm"]
+                raw = result["raw"]
+                payload_core = result["payload_core"]
+                det_ms, kpt_ms = result["det_ms"], result["kpt_ms"]
+                driver_detected = raw["driver"]
 
-            height, width = frame.shape[:2]
-            result = await asyncio.to_thread(process_frame, frame)
-            fsm_res = result["fsm"]
-
-            if fsm_res["should_trigger_event"] and fsm_res["event_type"]:
+            if fresh and (fsm_res["should_trigger_event"] or fsm_res["episode_closed"]):
                 await asyncio.to_thread(
-                    record_event,
-                    fsm_res,
-                    result["raw"],
-                    frame.copy(),
-                    camera_stream if cam_started else None,
+                    handle_fsm_events, session, fsm_res, raw, frame, evidence, time.monotonic()
                 )
 
             # Only encode JPEG back if client did not supply the frame (to save CPU & bandwidth)
-            jpeg = None if is_client_streaming else await asyncio.to_thread(encode_jpeg, frame)
+            jpeg = None if is_client_streaming or frame is None else await asyncio.to_thread(encode_jpeg, frame)
 
             frame_count += 1
+            frame_seq += 1
             now = time.time()
             if now - prev_time >= 1.0:
                 fps = frame_count / (now - prev_time)
@@ -959,32 +1102,32 @@ async def monitor_telemetry_ws(
                 prev_time = now
 
             total_ms = (time.perf_counter() - t_start) * 1000
+            reported_fps = round(fps, 1) if health.ok else 0.0
             global_stats.update({
-                "fps": round(fps, 1),
-                "latency_ms": round(result["det_ms"], 1),
+                "fps": reported_fps,
+                "latency_ms": round(det_ms, 1),
                 "last_state": fsm_res["state"],
-                "driver_detected": result["raw"]["driver"],
+                "driver_detected": driver_detected,
             })
 
             payload = {
-                "frameId": frame_count,
+                "frameId": frame_seq,
                 "timestamp": round(now, 3),
                 "perf": {
-                    "fps": round(fps, 1),
+                    "fps": reported_fps,
                     "totalMs": round(total_ms, 1),
-                    "detMs": round(result["det_ms"], 1),
-                    "kptMs": round(result["kpt_ms"], 1),
+                    "detMs": round(det_ms, 1),
+                    "kptMs": round(kpt_ms, 1),
                     "stgcnMs": 0.0,
                     "engine": current_engine,
                 },
-                **result["payload_core"],
+                **payload_core,
                 "frame": jpeg,
-                "frameSize": {"width": width, "height": height},
+                "frameSize": {"width": frame.shape[1], "height": frame.shape[0]} if frame is not None else None,
                 "videoSource": source_type,
+                "cameraOk": health.ok,
             }
-            await websocket.send_text(
-                json.dumps(payload, default=lambda o: float(o) if hasattr(o, '__float__') else str(o))
-            )
+            await send_json(payload)
 
             elapsed = time.perf_counter() - t_start
             await asyncio.sleep(max(0.001, (1.0 / 30.0) - elapsed))
@@ -997,5 +1140,11 @@ async def monitor_telemetry_ws(
         listen_task.cancel()
         active_clients = max(0, active_clients - 1)
         print(f"[CabinGuard AI] Dashboard disconnected (clients={active_clients})", flush=True)
-        if active_clients == 0 and cam_started:
+        # Closing the open episode is a quick DB write done synchronously: an `await` here could be
+        # interrupted if the connection task is being cancelled, leaving the event open forever.
+        if client_session is not None:
+            drop_session(client_session)
+            close_session_event(client_session)
+        if release_camera_viewer():
+            reset_shared_camera_pipeline()
             await asyncio.to_thread(stop_camera)

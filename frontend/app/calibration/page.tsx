@@ -1,5 +1,7 @@
 'use client';
 
+import DemoOnlyNotice from '@/components/DemoOnlyNotice';
+import { DEMO_MODE } from '@/lib/demo-mode';
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -22,6 +24,18 @@ const STEPS = [
 ];
 
 export default function CalibrationPage() {
+  if (!DEMO_MODE) {
+    return (
+      <DemoOnlyNotice
+        feature="Hiệu chuẩn tài xế"
+        reason="Quy trình hiệu chuẩn hiện dùng mẫu EAR tổng hợp, chưa đo từ khuôn mặt tài xế; áp dụng sẽ làm sai ngưỡng cảnh báo."
+      />
+    );
+  }
+  return <CalibrationPageDemo />;
+}
+
+function CalibrationPageDemo() {
   const router = useRouter();
   const { calibrationProfile, saveCalibrationProfile } = useCabinGuard();
 

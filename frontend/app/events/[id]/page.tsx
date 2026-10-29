@@ -13,7 +13,9 @@ import {
   Activity,
 } from 'lucide-react';
 import { useCabinGuard } from '@/lib/cabinguard-context';
-import { apiClient } from '@/lib/api-client';
+import { apiClient, BACKEND_BASE } from '@/lib/api-client';
+import { DEMO_MODE } from '@/lib/demo-mode';
+import { mapBackendEvent } from '@/lib/event-mapping';
 import CabinHudCanvas from '@/components/CabinHudCanvas';
 import type { SafetyEventRecord } from '@/lib/cabinguard-logic';
 
@@ -57,26 +59,7 @@ export default function EventDetailPage({
         apiClient
           .getEventById(numId)
           .then((be) => {
-            const mapped: SafetyEventRecord = {
-              id: `EVT-${be.id.toString().padStart(4, '0')}`,
-              timestamp: be.timestamp.includes('T') ? be.timestamp.split('T')[1].slice(0, 8) : be.timestamp,
-              dateStr: be.timestamp.includes('T') ? be.timestamp.split('T')[0] : '2026-10-27',
-              behavior: (be.event_type === 'MICROSLEEP' ? 'Vi giấc ngủ' : be.event_type === 'YAWN' ? 'Ngáp' : be.event_type === 'PHONE_USE' ? 'Dùng điện thoại' : be.event_type === 'UNBELTED' ? 'Không cài dây an toàn' : 'Rời mắt khỏi đường') as SafetyEventRecord['behavior'],
-              severity: be.severity === 'HIGH' || be.severity === 'DANGER' ? 'DANGER' : 'WARN',
-              source: 'Webcam Live',
-              backend: 'PyTorch FP32',
-              ear: Number(be.metrics?.ear ?? 0.13),
-              mar: Number(be.metrics?.mar ?? 0.18),
-              perclos: Number(be.metrics?.perclos ?? 0.18),
-              yaw: Number(be.metrics?.yaw ?? 0.0),
-              pitch: Number(be.metrics?.pitch ?? -18.0),
-              roll: Number(be.metrics?.roll ?? 0.0),
-              durationSec: 2.0,
-              occupantCount: Number(be.metrics?.occupants_count ?? 1),
-              seatbeltStatus: 'Đã thắt',
-              metricsSummary: be.reason,
-              scenarioType: be.event_type === 'MICROSLEEP' ? 'drowsy' : be.event_type === 'YAWN' ? 'yawning' : be.event_type === 'PHONE_USE' ? 'phone' : 'distracted',
-            };
+            const mapped = mapBackendEvent(be);
             setRemoteEvent(mapped);
           })
           .catch(() => {});
@@ -261,6 +244,29 @@ export default function EventDetailPage({
               </div>
             </div>
 
+            {/* Real evidence recorded by the AI server (signed, short-lived links) */}
+            {activeEvent.clipUrl && viewMode === 'clip' ? (
+              <video
+                key={activeEvent.clipUrl}
+                src={`${BACKEND_BASE}${activeEvent.clipUrl}`}
+                controls
+                playsInline
+                className="w-full aspect-video rounded-[6px] bg-black border border-[#1F2937]"
+              />
+            ) : activeEvent.snapshotUrl && (viewMode === 'snapshot' || !DEMO_MODE) ? (
+              // eslint-disable-next-line @next/next/no-img-element -- short-lived signed URL from the AI server
+              <img
+                src={`${BACKEND_BASE}${activeEvent.snapshotUrl}`}
+                alt={`Ảnh chụp sự kiện ${activeEvent.id}`}
+                className="w-full aspect-video object-contain rounded-[6px] bg-black border border-[#1F2937]"
+              />
+            ) : !DEMO_MODE ? (
+              <div className="w-full aspect-video rounded-[6px] bg-[#0B0F19] border border-[#1F2937] flex items-center justify-center text-center p-4 text-xs text-[#9CA3AF]">
+                {activeEvent.ongoing
+                  ? 'Sự kiện đang diễn ra – clip bằng chứng sẽ có sau vài giây.'
+                  : 'Sự kiện này không có ảnh hoặc clip bằng chứng.'}
+              </div>
+            ) : (
             <CabinHudCanvas
               scenario={currentPoint.ear < 0.22 ? 'drowsy' : activeEvent.scenarioType}
               severity={currentPoint.ear < 0.22 ? 'DANGER' : 'SAFE'}
@@ -278,6 +284,7 @@ export default function EventDetailPage({
               show17OmsKeypoints={show17Oms}
               cameraLabel={`FORENSIC | Frame ${currentPoint.frame}/300 | t=${currentPoint.sec.toFixed(1)}s`}
             />
+            )}
 
             {/* Frame-by-frame Playback Controls */}
             <div className="bg-[#0B0F19] border border-[#1F2937] rounded-[6px] p-2.5 flex flex-wrap items-center justify-between gap-3">

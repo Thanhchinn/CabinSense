@@ -3,7 +3,7 @@ CabinGuard AI - Occupant Monitoring System (OMS) Computer Vision Module
 Analyzes YOLOv11-Pose 17 COCO Keypoints for multi-occupant tracking:
 1. Seat Assignment (Driver, Front Passenger, Rear Left, Rear Center, Rear Right)
 2. Biomechanical Phone Usage Detection (Hand-to-Ear proximity & Hand-to-Face posture)
-3. Seatbelt Fastening Detection (Torso line analysis & heuristic)
+3. Seatbelt status: NOT IMPLEMENTED yet (reported as unknown / None, never as "fastened")
 4. Occupant Posture Status (NORMAL, SLEEPING, DISTRACTED, UNBELTED, PHONE_USE)
 """
 
@@ -194,25 +194,24 @@ class OccupantAnalyzer:
 
         return ear_phone_detected, confidence
 
-    def _estimate_seatbelt(self, kpts: np.ndarray, role: str) -> bool:
+    def _estimate_seatbelt(self, kpts: np.ndarray, role: str) -> bool | None:
         """
-        Estimates seatbelt status. In normal driving posture, belt is buckled.
-        Returns False if person is severely leaning out or unbelted posture.
+        Seatbelt detection is not implemented: returns None ("unknown").
+        It must come from the vehicle buckle sensor (CAN/OBD) or a dedicated belt detector;
+        reporting "fastened" without evidence would be a false safety claim.
         """
-        # For realistic demo, default to True unless driver is out of position
-        # Can be linked with seatbelt sensor / setting toggle
-        return True
+        return None
 
     def _evaluate_posture_status(
         self,
         role: str,
         phone_detected: bool,
-        seatbelt_fastened: bool,
+        seatbelt_fastened: bool | None,
         kpts: np.ndarray
     ) -> str:
         if phone_detected:
             return "PHONE_USE"
-        if not seatbelt_fastened:
+        if seatbelt_fastened is False:
             return "UNBELTED"
 
         # Check if sleeping/slumped (head significantly dropped below shoulders)

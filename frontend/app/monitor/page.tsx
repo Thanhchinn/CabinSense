@@ -21,7 +21,8 @@ import {
 } from 'lucide-react';
 import CabinHudCanvas from '@/components/CabinHudCanvas';
 import { useCabinGuard } from '@/lib/cabinguard-context';
-import { apiClient, BACKEND_WS_BASE } from '@/lib/api-client';
+import { apiClient, BACKEND_BASE, BACKEND_WS_BASE } from '@/lib/api-client';
+import { DEMO_MODE } from '@/lib/demo-mode';
 import {
   getBackendTelemetryProfile,
   evaluateCabinAlertState,
@@ -46,6 +47,37 @@ const SCENARIO_PRESETS: {
   { id: 'no_face', label: '8. Mất dấu khuôn mặt', desc: 'Không trích xuất được 50 điểm mặt' },
 ];
 
+
+// Shown in real mode when no telemetry has arrived: neutral values, never simulated ones
+const NO_DATA_METRICS = {
+  ear: 0,
+  perclos: 0,
+  mar: 0,
+  yaw: 0,
+  pitch: 0,
+  roll: 0,
+  eyeClosedDuration: 0,
+  yawnDuration: 0,
+  distractedDuration: 0,
+  phoneDetected: false,
+  faceDetected: false,
+  passengerSeatbeltOk: true,
+  gazeLabel: '—',
+  handsOnWheel: true,
+};
+
+function countRecentEvents(
+  events: SafetyEventRecord[],
+  behavior: SafetyEventRecord['behavior'],
+  windowMs: number
+): number {
+  const now = Date.now();
+  return events.filter((ev) => {
+    if (ev.behavior !== behavior) return false;
+    const at = new Date(ev.occurredAt ?? `${ev.dateStr}T${ev.timestamp}`).getTime();
+    return Number.isFinite(at) && now - at <= windowMs;
+  }).length;
+}
 
 export default function LiveMonitorPage() {
   const {
@@ -379,6 +411,7 @@ export default function LiveMonitorPage() {
     }
   })();
 
+  const hasLiveTelemetry = wsConnected && liveTelemetry !== null;
   const currentMetrics =
     wsConnected && liveTelemetry?.dms
       ? {
@@ -401,25 +434,54 @@ export default function LiveMonitorPage() {
             (liveTelemetry.dms.faceDetected ? 'Đang nhìn đường' : 'Mất dấu mặt'),
           handsOnWheel: true,
         }
-      : mockMetrics;
+      : DEMO_MODE
+      ? mockMetrics
+      : NO_DATA_METRICS;
 
-  const alertEvaluation = evaluateCabinAlertState(currentMetrics, settings);
+  // The backend FSM is the single authority for the alert state; the browser-side evaluation
+  // is only used for the DEMO simulator.
+  const backendState = hasLiveTelemetry ? liveTelemetry?.state : undefined;
+  const alertEvaluation: { severity: 'SAFE' | 'WARN' | 'DANGER'; message: string } = backendState
+    ? {
+        severity:
+          backendState.level === 'DANGER' || backendState.level === 'CRITICAL'
+            ? 'DANGER'
+            : backendState.level === 'WARN'
+            ? 'WARN'
+            : 'SAFE',
+        message: backendState.bannerText ?? backendState.code ?? '',
+      }
+    : DEMO_MODE
+    ? evaluateCabinAlertState(currentMetrics, settings)
+    : {
+        severity: 'WARN',
+        message: wsConnected
+          ? 'Đang chờ dữ liệu từ máy chủ AI...'
+          : 'Chưa kết nối máy chủ AI – hệ thống KHÔNG giám sát tài xế',
+      };
+  const liveFps = hasLiveTelemetry ? liveTelemetry?.perf?.fps ?? 0 : DEMO_MODE ? backendProfile.fps : 0;
+  const liveTotalMs = hasLiveTelemetry
+    ? liveTelemetry?.perf?.totalMs ?? 0
+    : DEMO_MODE
+    ? backendProfile.totalLatencyMs
+    : 0;
+  const yawnsLast5Min = DEMO_MODE ? yawnCount : countRecentEvents(events, 'Ngáp', 5 * 60 * 1000);
 
   // Update sparkline every 800ms when camera is running
   useEffect(() => {
     if (cameraState !== 'running') return;
     const interval = setInterval(() => {
       setEarHistory((prev) => {
-        const jitter = (Math.random() - 0.5) * 0.014;
+        const jitter = DEMO_MODE ? (Math.random() - 0.5) * 0.014 : 0;
         const nextVal =
-          scenario === 'no_face'
+          (DEMO_MODE ? scenario === 'no_face' : !currentMetrics.faceDetected)
             ? 0
             : Number(Math.max(0.08, currentMetrics.ear + jitter).toFixed(2));
         return [...prev.slice(1), nextVal];
       });
     }, 800);
     return () => clearInterval(interval);
-  }, [cameraState, scenario, currentMetrics.ear]);
+  }, [cameraState, scenario, currentMetrics.ear, currentMetrics.faceDetected]);
 
   // Handle hot-swap backend engine with realistic warm-up or instant switch
   const handleSelectBackend = (engine: BackendEngine) => {
@@ -605,7 +667,8 @@ export default function LiveMonitorPage() {
           </Link>
         </div>
 
-        {/* Center Group: Edge AI Inference Engine Segmented Toggle */}
+        {/* Center Group: Edge AI Inference Engine Segmented Toggle (DEMO only: other engines are simulated) */}
+        {DEMO_MODE && (
         <div
           role="group"
           aria-label="Chọn Backend suy luận"
@@ -629,6 +692,7 @@ export default function LiveMonitorPage() {
             );
           })}
         </div>
+        )}
 
         {/* Right Group: Telemetry Pill & Canvas Overlays */}
         <div className="flex items-center gap-3">
@@ -677,19 +741,23 @@ export default function LiveMonitorPage() {
           >
             <span className="text-emerald-400 font-bold">
               {cameraState === 'running'
-                ? `${(wsConnected && liveTelemetry?.perf?.fps ? liveTelemetry.perf.fps : backendProfile.fps).toFixed(1)} FPS`
+                ? `${liveFps.toFixed(1)} FPS`
                 : '-- FPS'}
             </span>
             <span className="text-[#334155]">/</span>
             <span className="text-[#F9FAFB]">
               {cameraState === 'running'
-                ? `${(wsConnected && liveTelemetry?.perf?.totalMs ? liveTelemetry.perf.totalMs : backendProfile.totalLatencyMs).toFixed(1)}ms`
+                ? `${liveTotalMs.toFixed(1)}ms`
                 : '-- ms'}
             </span>
-            <span className="text-[#334155]">/</span>
-            <span className="text-[#9CA3AF]">
-              GPU {cameraState === 'running' ? `${backendProfile.gpuUtil}%` : '0%'}
-            </span>
+            {DEMO_MODE && (
+              <>
+                <span className="text-[#334155]">/</span>
+                <span className="text-[#9CA3AF]">
+                  GPU {cameraState === 'running' ? `${backendProfile.gpuUtil}%` : '0%'}
+                </span>
+              </>
+            )}
           </div>
         </div>
       </section>
@@ -699,6 +767,7 @@ export default function LiveMonitorPage() {
         aria-label="Kịch bản buồng lái"
         className="bg-[#0B0F19] border-b border-[#1F2937] px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2"
       >
+        {DEMO_MODE ? (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] font-mono uppercase tracking-wider text-[#9CA3AF] mr-1">
             Kịch bản mẫu:
@@ -740,6 +809,11 @@ export default function LiveMonitorPage() {
             );
           })}
         </div>
+        ) : (
+          <span className="text-[11px] font-mono text-[#9CA3AF]">
+            Nguồn: {useRealWebcam ? 'Webcam trình duyệt' : 'Camera máy chủ AI'}
+          </span>
+        )}
 
         <div className="flex items-center gap-2">
           {/* AI Backend WebSocket Status */}
@@ -751,7 +825,7 @@ export default function LiveMonitorPage() {
             }`}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-[#64748B]'}`} />
-            <span>{wsConnected ? 'Backend Live 30Hz' : 'Mô phỏng'}</span>
+            <span>{wsConnected ? 'Backend Live 30Hz' : DEMO_MODE ? 'Mô phỏng' : 'Chưa kết nối'}</span>
           </div>
 
           <button
@@ -808,7 +882,9 @@ export default function LiveMonitorPage() {
                 {cameraState === 'idle'
                   ? 'TRẠNG THÁI CHỜ: Camera đang tạm dừng'
                   : cameraState === 'warmup'
-                  ? `Đang nạp trọng số ${activeBackend} & cấp phát CUDA buffer...`
+                  ? DEMO_MODE
+                    ? `Đang nạp trọng số ${activeBackend} & cấp phát CUDA buffer...`
+                    : 'Đang kết nối máy chủ AI...'
                   : cameraState === 'permission_denied'
                   ? 'CẢNH BÁO: Trình duyệt đã chặn quyền truy cập Webcam'
                   : alertEvaluation.message}
@@ -849,7 +925,7 @@ export default function LiveMonitorPage() {
                 <Loader2 className="w-9 h-9 text-[#06B6D4] animate-spin" />
                 <div className="space-y-2 max-w-md">
                   <p className="text-sm font-semibold text-[#F9FAFB]">
-                    Đang nạp trọng số {activeBackend} &amp; cấp phát CUDA buffer...
+                    {DEMO_MODE ? `Đang nạp trọng số ${activeBackend} & cấp phát CUDA buffer...` : 'Đang kết nối máy chủ AI...'}
                   </p>
                   <div className="w-64 h-2 bg-[#1E293B] rounded-full overflow-hidden mx-auto">
                     <div className="h-full bg-[#06B6D4] w-4/5 animate-pulse" />
@@ -866,9 +942,10 @@ export default function LiveMonitorPage() {
                     Trình duyệt đã chặn quyền truy cập Webcam
                   </p>
                   <p className="text-xs text-[#9CA3AF]">
-                    Vui lòng bấm vào biểu tượng ổ khóa trên thanh địa chỉ URL → Cho phép Camera → Tải lại, hoặc chuyển sang chế độ Video mẫu có sẵn.
+                    Vui lòng bấm vào biểu tượng ổ khóa trên thanh địa chỉ URL → Cho phép Camera → Tải lại{DEMO_MODE ? ', hoặc chuyển sang chế độ Video mẫu có sẵn' : ''}.
                   </p>
                 </div>
+                {DEMO_MODE && (
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <Link
                     href="/upload"
@@ -885,6 +962,15 @@ export default function LiveMonitorPage() {
                     Chạy Luồng Mô Phỏng IR Buồng Lái
                   </button>
                 </div>
+                )}
+              </div>
+            ) : !DEMO_MODE && !hasLiveTelemetry && !useRealWebcam ? (
+              <div className="aspect-video w-full bg-[#111827] rounded-[8px] border-2 border-[#1F2937] flex flex-col items-center justify-center p-6 text-center space-y-3">
+                <Loader2 className="w-8 h-8 text-[#06B6D4] animate-spin" />
+                <p className="text-sm font-semibold text-[#F9FAFB]">
+                  {wsConnected ? 'Đang chờ hình ảnh từ máy chủ AI...' : 'Đang kết nối máy chủ AI...'}
+                </p>
+                <p className="text-xs text-[#9CA3AF]">Chưa có dữ liệu thật thì hệ thống chưa giám sát tài xế.</p>
               </div>
             ) : (
               <div className="relative">
@@ -897,10 +983,10 @@ export default function LiveMonitorPage() {
                   yaw={currentMetrics.yaw}
                   pitch={currentMetrics.pitch}
                   roll={currentMetrics.roll}
-                  fps={wsConnected && liveTelemetry?.perf?.fps ? liveTelemetry.perf.fps : backendProfile.fps}
-                  detMs={wsConnected && liveTelemetry?.perf?.detMs ? liveTelemetry.perf.detMs : backendProfile.detMs}
-                  kptMs={wsConnected && liveTelemetry?.perf?.kptMs ? liveTelemetry.perf.kptMs : backendProfile.kptMs}
-                  stgcnMs={wsConnected && liveTelemetry?.perf?.stgcnMs ? liveTelemetry.perf.stgcnMs : backendProfile.stgcnMs}
+                  fps={liveFps}
+                  detMs={hasLiveTelemetry ? liveTelemetry?.perf?.detMs ?? 0 : DEMO_MODE ? backendProfile.detMs : 0}
+                  kptMs={hasLiveTelemetry ? liveTelemetry?.perf?.kptMs ?? 0 : DEMO_MODE ? backendProfile.kptMs : 0}
+                  stgcnMs={hasLiveTelemetry ? liveTelemetry?.perf?.stgcnMs ?? 0 : DEMO_MODE ? backendProfile.stgcnMs : 0}
                   show50FaceLandmarks={show50Face}
                   show17OmsKeypoints={show17Oms}
                   show3DHeadAxes={show3DAxes}
@@ -916,6 +1002,7 @@ export default function LiveMonitorPage() {
 
                 {/* Bottom-Right HUD Corner Action Buttons (Snapshot & Audio Toggle) */}
                 <div className="absolute bottom-3 right-3 flex items-center gap-2">
+                  {DEMO_MODE && (
                   <button
                     type="button"
                     onClick={handleTakeSnapshot}
@@ -924,6 +1011,7 @@ export default function LiveMonitorPage() {
                     <Aperture className="w-3.5 h-3.5 text-[#06B6D4]" />
                     <span>Snapshot</span>
                   </button>
+                  )}
                   <button
                     type="button"
                     aria-label={audioEnabled ? 'Tắt loa cảnh báo' : 'Bật loa cảnh báo'}
@@ -981,9 +1069,11 @@ export default function LiveMonitorPage() {
               </label>
             </div>
 
-            <Link href="/upload" className="text-[#06B6D4] hover:underline font-mono">
-              Chuyển sang Video mẫu (/upload) →
-            </Link>
+            {DEMO_MODE && (
+              <Link href="/upload" className="text-[#06B6D4] hover:underline font-mono">
+                Chuyển sang Video mẫu (/upload) →
+              </Link>
+            )}
           </div>
         </div>
 
@@ -1116,8 +1206,8 @@ export default function LiveMonitorPage() {
 
               <div className="text-[11px] font-mono text-[#9CA3AF] flex items-center justify-between pt-1 border-t border-[#1F2937]">
                 <span>Ngáp (5 phút):</span>
-                <span className={yawnCount > 0 ? 'text-amber-400 font-semibold' : 'text-[#F9FAFB]'}>
-                  {yawnCount} lần
+                <span className={yawnsLast5Min > 0 ? 'text-amber-400 font-semibold' : 'text-[#F9FAFB]'}>
+                  {yawnsLast5Min} lần
                 </span>
               </div>
             </div>
@@ -1169,11 +1259,24 @@ export default function LiveMonitorPage() {
                 Giám Sát Khoang Lái (OMS)
               </h2>
               <span className="text-xs font-mono tabular-nums text-[#06B6D4] font-semibold">
-                Có mặt: 2/5 ghế
+                {DEMO_MODE
+                  ? 'Có mặt: 2/5 ghế'
+                  : `Phát hiện: ${hasLiveTelemetry ? liveTelemetry?.oms?.totalOccupants ?? 0 : '--'} người`}
               </span>
             </div>
 
-            {/* 5-Seat Top-Down Car Layout (Recessed Layer 2) */}
+            {!DEMO_MODE ? (
+              <div className="bg-[#0B0F19] rounded-xl p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#9CA3AF]">Dây an toàn</span>
+                  <span className="font-mono text-[#64748B]">Chưa hỗ trợ</span>
+                </div>
+                <p className="text-[11px] text-[#64748B]">
+                  Cần cảm biến khóa đai của xe (CAN/OBD) hoặc mô hình nhận diện đai riêng.
+                </p>
+              </div>
+            ) : (
+            /* 5-Seat Top-Down Car Layout (Recessed Layer 2) */
             <div className="bg-[#0B0F19] rounded-xl p-3 space-y-2.5">
               {/* Front Row (Driver + Front Passenger) */}
               <div className="grid grid-cols-2 gap-2.5">
@@ -1225,14 +1328,19 @@ export default function LiveMonitorPage() {
                 ))}
               </div>
             </div>
+            )}
 
             {/* ST-GCN Behavior Status Line */}
             <div className="flex items-center justify-between text-xs font-mono pt-1 border-t border-[#1F2937]">
               <span>
                 Vô-lăng:{' '}
-                <strong className={currentMetrics.handsOnWheel ? 'text-emerald-400' : 'text-rose-400'}>
-                  {currentMetrics.handsOnWheel ? 'Hai tay' : 'Rời 1 tay'}
-                </strong>
+                {DEMO_MODE ? (
+                  <strong className={currentMetrics.handsOnWheel ? 'text-emerald-400' : 'text-rose-400'}>
+                    {currentMetrics.handsOnWheel ? 'Hai tay' : 'Rời 1 tay'}
+                  </strong>
+                ) : (
+                  <strong className="text-[#64748B]">Chưa hỗ trợ</strong>
+                )}
               </span>
               <span>
                 Điện thoại:{' '}
@@ -1343,6 +1451,18 @@ export default function LiveMonitorPage() {
               </button>
             </div>
 
+            {selectedSnapshotEvent.snapshotUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element -- short-lived signed URL from the AI server
+              <img
+                src={`${BACKEND_BASE}${selectedSnapshotEvent.snapshotUrl}`}
+                alt={`Ảnh chụp sự kiện ${selectedSnapshotEvent.id}`}
+                className="w-full rounded-md border border-[#334155]"
+              />
+            ) : !DEMO_MODE ? (
+              <div className="aspect-video w-full rounded-md bg-[#111827] border border-[#334155] flex items-center justify-center text-xs text-[#9CA3AF]">
+                Sự kiện này không có ảnh chụp
+              </div>
+            ) : (
             <CabinHudCanvas
               scenario={selectedSnapshotEvent.scenarioType}
               severity={selectedSnapshotEvent.severity}
@@ -1358,6 +1478,7 @@ export default function LiveMonitorPage() {
               stgcnMs={3.1}
               compactMode={true}
             />
+            )}
 
             <div className="flex items-center justify-between pt-2">
               <button

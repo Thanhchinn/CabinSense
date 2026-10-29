@@ -1,0 +1,16 @@
+# CabinGuard AI - Edge AI Backend: DIRECT dependencies (human-edited)
+# The installable, fully pinned + hashed lock is requirements.txt, generated from this file:
+#   python -m uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.txt
+# Install with:  pip install --require-hashes -r requirements.txt
+fastapi>=0.110.0
+uvicorn[standard]>=0.28.0
+websockets>=12.0
+opencv-python>=4.9.0.80
+ultralytics>=8.1.0
+numpy>=1.26.0
+scipy>=1.12.0
+pydantic>=2.6.0
+mediapipe>=0.10.0
+pydantic-settings>=2.6.0
+pillow>=13.0.0  # security floor: CVE fixes (pip-audit 2026-10-28)
+av>=12.0.0

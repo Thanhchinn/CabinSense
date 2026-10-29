@@ -6,10 +6,11 @@ import {
   type SystemSettings,
   type BackendEngine,
   type SafetyEventRecord,
-  type SimulationScenario,
 } from './cabinguard-logic';
 import { apiClient, UnauthorizedError, type BackendSettings } from './api-client';
 import { setAccessToken } from './auth-token';
+import { DEMO_MODE } from './demo-mode';
+import { mapBackendEvent } from './event-mapping';
 
 export type BackendConnectionState = 'online' | 'checking' | 'offline_demo' | 'unauthorized';
 
@@ -261,6 +262,7 @@ interface CabinGuardContextValue {
   setActiveBackend: (b: BackendEngine) => void;
   events: SafetyEventRecord[];
   addSafetyEvent: (ev: SafetyEventRecord) => void;
+  refreshEvents: () => Promise<void>;
   calibrationProfile: CalibrationProfile;
   saveCalibrationProfile: (profile: CalibrationProfile) => void;
   backendConnectionState: BackendConnectionState;
@@ -311,14 +313,31 @@ const CabinGuardContext = createContext<CabinGuardContextValue | undefined>(unde
 
 export function CabinGuardProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<SystemSettings>(getInitialSettings);
-  const [activeBackend, setActiveBackendState] = useState<BackendEngine>('TensorRT FP16');
-  const [events, setEvents] = useState<SafetyEventRecord[]>(INITIAL_EVENTS);
+  // Only PyTorch inference is real; other engines exist in DEMO mode only
+  const [activeBackend, setActiveBackendState] = useState<BackendEngine>(
+    DEMO_MODE ? 'TensorRT FP16' : 'PyTorch FP32'
+  );
+  const [events, setEvents] = useState<SafetyEventRecord[]>(DEMO_MODE ? INITIAL_EVENTS : []);
   const [calibrationProfile, setCalibrationProfile] = useState<CalibrationProfile>(getInitialCalibration);
   const [backendConnectionState, setBackendConnectionState] = useState<BackendConnectionState>('checking');
   const [systemStatus, setSystemStatus] = useState<import('./api-client').SystemStatus | null>(null);
 
-  const checkBackendConnection = async () => {
-    setBackendConnectionState('checking');
+  /** Inserts backend events, replacing any already-listed copy (same id) instead of duplicating it. */
+  const upsertEvents = (records: SafetyEventRecord[]) => {
+    if (records.length === 0) return;
+    setEvents((prev) => {
+      const incoming = new Set(records.map((r) => r.id));
+      return [...records, ...prev.filter((e) => !incoming.has(e.id))];
+    });
+  };
+
+  const markConnectionError = (err: unknown) => {
+    setSystemStatus(null);
+    setBackendConnectionState(err instanceof UnauthorizedError ? 'unauthorized' : 'offline_demo');
+  };
+
+  // No synchronous setState: safe to call from an effect
+  const refreshBackendStatus = async () => {
     try {
       const status = await apiClient.getSystemStatus();
       setSystemStatus(status);
@@ -328,9 +347,18 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
         setSettings((prev) => ({ ...prev, ...fromBackendThresholds(remote) }));
       }
     } catch (err) {
-      setSystemStatus(null);
-      setBackendConnectionState(err instanceof UnauthorizedError ? 'unauthorized' : 'offline_demo');
+      markConnectionError(err);
     }
+  };
+
+  const refreshEvents = async () => {
+    const backendEvents = await apiClient.getEvents(50, 0).catch(() => null);
+    if (backendEvents) upsertEvents(backendEvents.map(mapBackendEvent));
+  };
+
+  const checkBackendConnection = async () => {
+    setBackendConnectionState('checking');
+    await refreshBackendStatus();
   };
 
   const submitAccessToken = async (token: string) => {
@@ -341,89 +369,47 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
       // Pages fetch their data on mount: reload so every view refetches with the new token.
       window.location.reload();
     } catch (err) {
-      setSystemStatus(null);
-      setBackendConnectionState(err instanceof UnauthorizedError ? 'unauthorized' : 'offline_demo');
+      markConnectionError(err);
     }
   };
 
   useEffect(() => {
     let isMounted = true;
 
-    // Initial check
-    checkBackendConnection();
+    // State is only set inside promise callbacks (external-system subscription pattern)
+    const loadEvents = () =>
+      apiClient
+        .getEvents(50, 0)
+        .then((backendEvents) => {
+          if (isMounted) upsertEvents(backendEvents.map(mapBackendEvent));
+        })
+        .catch(() => {});
 
-    // Background health check polling every 10s
-    const pollTimer = setInterval(() => {
-      if (!isMounted) return;
+    const loadStatus = (withSettings: boolean) =>
       apiClient
         .getSystemStatus()
         .then((status) => {
           if (!isMounted) return;
           setSystemStatus(status);
           setBackendConnectionState('online');
+          void loadEvents();
+          if (withSettings) {
+            apiClient
+              .getSettings()
+              .then((remote) => {
+                if (isMounted) setSettings((prev) => ({ ...prev, ...fromBackendThresholds(remote) }));
+              })
+              .catch(() => {});
+          }
         })
         .catch((err) => {
-          if (!isMounted) return;
-          setSystemStatus(null);
-          setBackendConnectionState(err instanceof UnauthorizedError ? 'unauthorized' : 'offline_demo');
+          if (isMounted) markConnectionError(err);
         });
-    }, 10000);
 
-    // Hydrate any live recorded safety events from database
-    apiClient
-      .getEvents(30, 0)
-      .then((backendEvents) => {
-        if (isMounted && backendEvents && backendEvents.length > 0) {
-          const mapped: SafetyEventRecord[] = backendEvents.map((be) => {
-            const behavior: SafetyEventRecord['behavior'] =
-              be.event_type === 'MICROSLEEP'
-                ? 'Vi giấc ngủ'
-                : be.event_type === 'YAWN'
-                ? 'Ngáp'
-                : be.event_type === 'PHONE_USE'
-                ? 'Dùng điện thoại'
-                : be.event_type === 'UNBELTED'
-                ? 'Không cài dây an toàn'
-                : 'Rời mắt khỏi đường';
+    void loadStatus(true);
 
-            const scenarioType: SimulationScenario =
-              be.event_type === 'MICROSLEEP'
-                ? 'drowsy'
-                : be.event_type === 'YAWN'
-                ? 'yawning'
-                : be.event_type === 'PHONE_USE'
-                ? 'phone'
-                : be.event_type === 'UNBELTED'
-                ? 'unbelted'
-                : 'distracted';
-
-            return {
-              id: `EVT-${be.id.toString().padStart(4, '0')}`,
-              timestamp: be.timestamp.includes('T') ? be.timestamp.split('T')[1].slice(0, 8) : be.timestamp,
-              dateStr: be.timestamp.includes('T') ? be.timestamp.split('T')[0] : '2026-10-27',
-              behavior,
-              severity: be.severity === 'HIGH' ? 'DANGER' : 'WARN',
-              source: 'Webcam Live',
-              backend: 'PyTorch FP32',
-              ear: Number(be.metrics?.ear ?? 0.22),
-              mar: Number(be.metrics?.mar ?? 0.18),
-              perclos: Number(be.metrics?.perclos ?? 0.05),
-              yaw: Number(be.metrics?.yaw ?? 0.0),
-              pitch: Number(be.metrics?.pitch ?? 0.0),
-              roll: Number(be.metrics?.roll ?? 0.0),
-              durationSec: 2.0,
-              occupantCount: Number(be.metrics?.occupants_count ?? 1),
-              seatbeltStatus: 'Đã thắt',
-              metricsSummary: be.reason,
-              scenarioType,
-            };
-          });
-          setEvents((prev) => [...mapped, ...prev]);
-        }
-      })
-      .catch(() => {
-        // Retain initial events if backend is not yet populated
-      });
+    // Background health check + new events every 10s
+    const pollTimer = setInterval(() => void loadStatus(false), 10000);
 
     return () => {
       isMounted = false;
@@ -498,6 +484,7 @@ export function CabinGuardProvider({ children }: { children: React.ReactNode }) 
         setActiveBackend,
         events,
         addSafetyEvent,
+        refreshEvents,
         calibrationProfile,
         saveCalibrationProfile,
         backendConnectionState,

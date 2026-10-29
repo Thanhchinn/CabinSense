@@ -5,17 +5,20 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Shield, Menu, X, Cpu, AlertTriangle, RefreshCw, KeyRound } from 'lucide-react';
 import { useCabinGuard } from '@/lib/cabinguard-context';
+import { DEMO_MODE } from '@/lib/demo-mode';
 
-const NAV_LINKS = [
-  { href: '/', label: 'Tổng Quan' },
-  { href: '/monitor', label: 'Giám Sát Thực' },
-  { href: '/upload', label: 'Kiểm Thử Video' },
-  { href: '/events', label: 'Nhật Ký' },
-  { href: '/benchmark', label: 'Benchmark' },
-  { href: '/pipeline', label: 'Kiến Trúc' },
-  { href: '/calibration', label: 'Hiệu Chuẩn' },
-  { href: '/settings', label: 'Cấu Hình' },
+// demoOnly pages show simulated results (canned video analysis, synthetic benchmark/calibration)
+const ALL_NAV_LINKS = [
+  { href: '/', label: 'Tổng Quan', demoOnly: false },
+  { href: '/monitor', label: 'Giám Sát Thực', demoOnly: false },
+  { href: '/upload', label: 'Kiểm Thử Video', demoOnly: true },
+  { href: '/events', label: 'Nhật Ký', demoOnly: false },
+  { href: '/benchmark', label: 'Benchmark', demoOnly: true },
+  { href: '/pipeline', label: 'Kiến Trúc', demoOnly: false },
+  { href: '/calibration', label: 'Hiệu Chuẩn', demoOnly: true },
+  { href: '/settings', label: 'Cấu Hình', demoOnly: false },
 ];
+const NAV_LINKS = ALL_NAV_LINKS.filter((link) => DEMO_MODE || !link.demoOnly);
 
 export default function TopNavbar() {
   const pathname = usePathname();
@@ -101,8 +104,10 @@ export default function TopNavbar() {
               </>
             ) : backendConnectionState === 'offline_demo' ? (
               <>
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                <span className="text-amber-400">Backend: Offline (Mô phỏng)</span>
+                <span className={`w-1.5 h-1.5 rounded-full ${DEMO_MODE ? 'bg-amber-400' : 'bg-rose-500'}`} />
+                <span className={DEMO_MODE ? 'text-amber-400' : 'text-rose-400 font-semibold'}>
+                  {DEMO_MODE ? 'Backend: Offline (Mô phỏng)' : 'Máy chủ AI: Mất kết nối'}
+                </span>
               </>
             ) : backendConnectionState === 'unauthorized' ? (
               <>
@@ -139,13 +144,33 @@ export default function TopNavbar() {
         </div>
       </header>
 
-      {/* Optional Offline Backend Warning Banner */}
+      {/* Persistent simulation notice: simulated data must never be mistaken for real monitoring */}
+      {(DEMO_MODE || systemStatus?.demo_mode) && (
+        <div
+          role="status"
+          className="bg-[#F59E0B] text-[#0B0F19] px-4 py-1.5 text-xs font-bold flex items-center gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>CHẾ ĐỘ MÔ PHỎNG (DEMO) – số liệu có thể là giả lập, KHÔNG dùng để giám sát thật.</span>
+        </div>
+      )}
+
+      {/* Offline Backend Banner */}
       {backendConnectionState === 'offline_demo' && (
-        <div className="bg-[#F59E0B]/15 border-b border-[#F59E0B]/40 px-4 py-2 text-xs text-[#F59E0B] flex items-center justify-between">
+        <div
+          role="alert"
+          className={`border-b px-4 py-2 text-xs flex items-center justify-between ${
+            DEMO_MODE
+              ? 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#F59E0B]'
+              : 'bg-[#EF4444]/15 border-[#EF4444]/50 text-rose-300'
+          }`}
+        >
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>
-              Chưa kết nối máy chủ AI (localhost:8000). Đang chạy chế độ mô phỏng Telemetry trên trình duyệt.
+              {DEMO_MODE
+                ? 'Chưa kết nối máy chủ AI. Đang chạy chế độ mô phỏng Telemetry trên trình duyệt.'
+                : 'Mất kết nối máy chủ AI – hệ thống KHÔNG giám sát tài xế. Kiểm tra máy chủ rồi bấm Kết nối lại.'}
             </span>
           </div>
           <button
