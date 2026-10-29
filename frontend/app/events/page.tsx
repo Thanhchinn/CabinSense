@@ -5,16 +5,13 @@ import Link from 'next/link';
 import {
   Search,
   ShieldCheck,
-  Eye,
-  X,
   ArrowRight,
   FileSpreadsheet,
   FileJson,
   RotateCcw,
   AlertTriangle,
-  SlidersHorizontal,
   ChevronRight,
-  Download,
+  X,
 } from 'lucide-react';
 import { useCabinGuard } from '@/lib/cabinguard-context';
 import { apiClient } from '@/lib/api-client';
@@ -22,7 +19,6 @@ import {
   filterSafetyEvents,
   eventsToCSV,
   type SafetyEventRecord,
-  type SimulationScenario,
 } from '@/lib/cabinguard-logic';
 import CabinHudCanvas from '@/components/CabinHudCanvas';
 
@@ -31,14 +27,14 @@ function EventTableSkeleton() {
   return (
     <div className="p-4 space-y-3 animate-pulse" role="status" aria-label="Đang tải dữ liệu">
       {[1, 2, 3, 4, 5].map((i) => (
-        <div key={i} className="h-14 bg-[#1E293B]/40 rounded-lg flex items-center justify-between px-4">
+        <div key={i} className="h-14 bg-muted/60 rounded-xl flex items-center justify-between px-4 border border-border-subtle">
           <div className="flex items-center gap-3">
-            <div className="h-4 w-20 bg-[#334155] rounded" />
-            <div className="h-4 w-32 bg-[#334155] rounded" />
+            <div className="h-4 w-20 bg-card rounded" />
+            <div className="h-4 w-32 bg-card rounded" />
           </div>
-          <div className="h-5 w-24 bg-[#334155] rounded-md" />
-          <div className="h-4 w-40 bg-[#334155] rounded" />
-          <div className="h-7 w-20 bg-[#334155] rounded" />
+          <div className="h-5 w-24 bg-card rounded-md" />
+          <div className="h-4 w-40 bg-card rounded" />
+          <div className="h-7 w-20 bg-card rounded" />
         </div>
       ))}
     </div>
@@ -49,21 +45,21 @@ function EventTableSkeleton() {
 function EventTableEmpty({ onResetFilters }: { onResetFilters: () => void }) {
   return (
     <div className="py-16 px-4 text-center space-y-3">
-      <div className="w-12 h-12 rounded-full bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center text-[#10B981] mx-auto">
+      <div className="w-12 h-12 rounded-full bg-safe-bg border border-safe/30 flex items-center justify-center text-safe mx-auto">
         <ShieldCheck className="w-6 h-6" />
       </div>
       <div className="space-y-1">
-        <p className="text-sm font-semibold text-[#F9FAFB]">
+        <p className="text-sm font-semibold text-foreground">
           Không tìm thấy sự kiện vi phạm an toàn nào
         </p>
-        <p className="text-xs text-[#9CA3AF] max-w-sm mx-auto">
+        <p className="text-xs text-muted-foreground max-w-sm mx-auto">
           Tất cả thông số buồng lái bình thường hoặc bộ lọc hiện tại chưa khớp với bản ghi nào.
         </p>
       </div>
       <button
         type="button"
         onClick={onResetFilters}
-        className="h-8 px-4 rounded-md bg-[#1E293B] hover:bg-[#334155] text-xs font-medium text-[#06B6D4] transition-colors"
+        className="h-8 px-4 rounded-lg bg-muted hover:bg-card border border-border text-xs font-medium text-primary transition-colors"
       >
         Đặt lại toàn bộ bộ lọc
       </button>
@@ -89,59 +85,57 @@ function EventDetailsDrawer({
       {/* Backdrop */}
       <div
         onClick={onClose}
-        className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-black/75 backdrop-blur-xs transition-opacity"
       />
 
       {/* Slide-over panel */}
       <div className="fixed inset-y-0 right-0 max-w-full flex pl-10">
-        <aside className="w-screen max-w-xl bg-[#111827] border-l border-[#1F2937] shadow-2xl flex flex-col justify-between overflow-hidden">
+        <aside className="w-screen max-w-xl bg-card border-l border-border shadow-2xl flex flex-col justify-between overflow-hidden">
           {/* Drawer Header */}
-          <div className="p-5 border-b border-[#1F2937] flex items-center justify-between">
+          <div className="p-5 border-b border-border flex items-center justify-between">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <span className="font-mono font-bold text-[#06B6D4] text-base">
+                <span className="font-mono font-bold text-primary text-base">
                   #{event.id}
                 </span>
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-mono font-medium ${
                     event.severity === 'DANGER'
-                      ? 'bg-rose-500/10 text-rose-400 ring-1 ring-inset ring-rose-500/20'
-                      : 'bg-amber-500/10 text-amber-400 ring-1 ring-inset ring-amber-500/20'
+                      ? 'bg-danger-bg text-rose-300 border border-danger/30'
+                      : 'bg-warning-bg text-amber-300 border border-warning/30'
                   }`}
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      event.severity === 'DANGER' ? 'bg-rose-500' : 'bg-amber-500'
+                      event.severity === 'DANGER' ? 'bg-danger animate-pulse' : 'bg-warning'
                     }`}
                   />
                   {event.severity === 'DANGER' ? 'Nguy hiểm' : 'Cảnh báo'}
                 </span>
               </div>
-              <h2 id="drawer-title" className="text-base font-bold text-[#F9FAFB]">
-                {event.behavior}
+              <h2 id="drawer-title" className="text-base font-bold text-foreground">
+                {event.behavior} ({event.timestamp} · {event.dateStr})
               </h2>
-              <p className="text-xs font-mono text-[#9CA3AF]">
-                {event.dateStr} lúc {event.timestamp} ({event.source})
-              </p>
             </div>
+
             <button
               type="button"
-              onClick={onClose}
               aria-label="Đóng ngăn kéo"
-              className="p-2 rounded-lg bg-[#0B0F19] text-[#9CA3AF] hover:text-[#F9FAFB] hover:bg-[#1E293B] transition-colors"
+              onClick={onClose}
+              className="p-1.5 rounded-lg bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
 
           {/* Drawer Body */}
-          <div className="flex-1 overflow-y-auto p-5 space-y-5">
-            {/* HUD Landmark Preview */}
+          <div className="p-5 space-y-4 overflow-y-auto flex-1">
+            {/* Visual Evidence Viewport */}
             <div className="space-y-2">
-              <div className="text-xs font-semibold text-[#9CA3AF] uppercase tracking-wider">
-                Mô phỏng Landmark lúc xảy ra sự kiện
-              </div>
-              <div className="rounded-xl overflow-hidden border border-[#1F2937] bg-[#0B0F19]">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Ảnh / Clip Bằng Chứng Hộp Đen:
+              </span>
+              <div className="relative rounded-xl border border-border bg-muted overflow-hidden shadow-xs">
                 <CabinHudCanvas
                   scenario={event.scenarioType}
                   severity={event.severity}
@@ -160,82 +154,80 @@ function EventDetailsDrawer({
               </div>
             </div>
 
-            {/* Recessed Group: Forensic Metrics (Layer 2 Surface) */}
-            <div className="bg-[#0B0F19] rounded-xl p-4 space-y-3">
-              <div className="text-xs font-semibold text-[#9CA3AF] uppercase tracking-wider">
-                Chỉ số trích xuất pháp y
+            {/* Metrics Breakdown (Surface Layer 2: Recessed Inset) */}
+            <div className="bg-muted border border-border-subtle rounded-xl p-4 space-y-3">
+              <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Thông số đo lường tại thời điểm vi phạm:
               </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div className="bg-[#111827]/70 rounded-lg p-2.5">
-                  <div className="text-[11px] text-[#9CA3AF]">EAR (Mắt)</div>
-                  <div className="text-sm font-mono font-bold tabular-nums text-[#F9FAFB]">
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="bg-card/70 border border-border-subtle rounded-lg p-2.5">
+                  <div className="text-[11px] text-muted-foreground">Chỉ số EAR</div>
+                  <div className={`text-sm font-mono font-bold tabular-nums ${event.ear < 0.22 ? 'text-rose-400' : 'text-emerald-400'}`}>
                     {event.ear.toFixed(2)}
                   </div>
                 </div>
-                <div className="bg-[#111827]/70 rounded-lg p-2.5">
-                  <div className="text-[11px] text-[#9CA3AF]">MAR (Miệng)</div>
-                  <div className="text-sm font-mono font-bold tabular-nums text-[#F9FAFB]">
+                <div className="bg-card/70 border border-border-subtle rounded-lg p-2.5">
+                  <div className="text-[11px] text-muted-foreground">Chỉ số MAR</div>
+                  <div className="text-sm font-mono font-bold tabular-nums text-foreground">
                     {event.mar.toFixed(2)}
                   </div>
                 </div>
-                <div className="bg-[#111827]/70 rounded-lg p-2.5">
-                  <div className="text-[11px] text-[#9CA3AF]">PERCLOS 60s</div>
-                  <div className="text-sm font-mono font-bold tabular-nums text-[#F9FAFB]">
+                <div className="bg-card/70 border border-border-subtle rounded-lg p-2.5">
+                  <div className="text-[11px] text-muted-foreground">PERCLOS 60s</div>
+                  <div className={`text-sm font-mono font-bold tabular-nums ${event.perclos > 15 ? 'text-rose-400' : 'text-emerald-400'}`}>
                     {event.perclos.toFixed(1)}%
                   </div>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div className="bg-[#111827]/70 rounded-lg p-2.5">
-                  <div className="text-[11px] text-[#9CA3AF]">Yaw (Góc quay)</div>
-                  <div className="text-sm font-mono font-bold tabular-nums text-[#F9FAFB]">
-                    {event.yaw.toFixed(1)}°
-                  </div>
-                </div>
-                <div className="bg-[#111827]/70 rounded-lg p-2.5">
-                  <div className="text-[11px] text-[#9CA3AF]">Pitch (Góc cúi)</div>
-                  <div className="text-sm font-mono font-bold tabular-nums text-[#F9FAFB]">
+                <div className="bg-card/70 border border-border-subtle rounded-lg p-2.5">
+                  <div className="text-[11px] text-muted-foreground">Pitch (Cúi đầu)</div>
+                  <div className="text-sm font-mono font-bold tabular-nums text-foreground">
                     {event.pitch.toFixed(1)}°
                   </div>
                 </div>
-                <div className="bg-[#111827]/70 rounded-lg p-2.5">
-                  <div className="text-[11px] text-[#9CA3AF]">Roll (Góc nghiêng)</div>
-                  <div className="text-sm font-mono font-bold tabular-nums text-[#F9FAFB]">
+                <div className="bg-card/70 border border-border-subtle rounded-lg p-2.5">
+                  <div className="text-[11px] text-muted-foreground">Yaw (Quay đầu)</div>
+                  <div className="text-sm font-mono font-bold tabular-nums text-foreground">
+                    {event.yaw.toFixed(1)}°
+                  </div>
+                </div>
+                <div className="bg-card/70 border border-border-subtle rounded-lg p-2.5">
+                  <div className="text-[11px] text-muted-foreground">Roll (Góc nghiêng)</div>
+                  <div className="text-sm font-mono font-bold tabular-nums text-foreground">
                     {event.roll.toFixed(1)}°
                   </div>
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-[#1F2937]/60 flex items-center justify-between text-xs font-mono text-[#9CA3AF]">
+              <div className="pt-2 border-t border-border/60 flex items-center justify-between text-xs font-mono text-muted-foreground">
                 <span>Thời lượng vi phạm:</span>
-                <span className="text-[#F9FAFB] font-bold tabular-nums">
+                <span className="text-foreground font-bold tabular-nums">
                   {event.durationSec.toFixed(1)} giây
                 </span>
               </div>
-              <div className="flex items-center justify-between text-xs font-mono text-[#9CA3AF]">
+              <div className="flex items-center justify-between text-xs font-mono text-muted-foreground">
                 <span>Hành khách trong xe:</span>
-                <span className="text-[#F9FAFB]">{event.occupantCount} người</span>
+                <span className="text-foreground">{event.occupantCount} người</span>
               </div>
-              <div className="flex items-center justify-between text-xs font-mono text-[#9CA3AF]">
+              <div className="flex items-center justify-between text-xs font-mono text-muted-foreground">
                 <span>Mô hình suy luận:</span>
-                <span className="text-[#06B6D4] font-medium">{event.backend}</span>
+                <span className="text-primary font-medium">{event.backend}</span>
               </div>
             </div>
           </div>
 
           {/* Drawer Footer Actions */}
-          <div className="p-4 border-t border-[#1F2937] bg-[#0B0F19] flex items-center justify-between gap-3">
+          <div className="p-4 border-t border-border bg-card flex items-center justify-between gap-3">
             <button
               type="button"
               onClick={onClose}
-              className="h-9 px-4 rounded-md border border-[#334155] text-xs font-medium text-[#F9FAFB] hover:bg-[#1E293B] transition-colors"
+              className="h-9 px-4 rounded-lg border border-border text-xs font-medium text-foreground bg-muted hover:bg-muted/80 transition-colors"
             >
               Đóng ngăn kéo
             </button>
             <Link
               href={`/events/${event.id}`}
-              className="h-9 px-4 rounded-md bg-[#06B6D4] hover:bg-[#06B6D4]/90 text-[#0B0F19] font-bold text-xs flex items-center gap-1.5 transition-colors"
+              className="h-9 px-4 rounded-lg bg-primary hover:bg-primary-hover text-primary-foreground font-bold text-xs flex items-center gap-1.5 transition-colors shadow-xs"
             >
               <span>Xem toàn bộ hồ sơ pháp y</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -297,7 +289,6 @@ export default function EventLogPage() {
     setIsRefreshing(true);
     setFetchError(null);
     try {
-      // Throws when the backend is unreachable so the error banner below is shown
       await apiClient.getEvents(1, 0);
       await refreshEvents();
       setExportNotice('Đã đồng bộ danh sách sự kiện từ SQLite Database!');
@@ -334,22 +325,22 @@ export default function EventLogPage() {
   };
 
   return (
-    <main className="flex-1 bg-[#0B0F19] py-6 px-4 sm:px-6 lg:px-8">
+    <main className="flex-1 bg-background text-foreground py-6 px-4 sm:px-6 lg:px-8 selection:bg-primary/20 selection:text-primary">
       <div className="max-w-[1400px] mx-auto space-y-6">
         {/* Header: Title, Subtitle & 1 Primary CTA */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-[#F9FAFB]">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">
               Nhật Ký Sự Kiện Vi Phạm &amp; Thống Kê An Toàn
             </h1>
-            <p className="text-xs sm:text-sm text-[#9CA3AF] mt-0.5">
+            <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
               Lưu trữ bằng chứng an toàn buồng lái thời gian thực. Hỗ trợ tra cứu pháp y và xuất báo cáo.
             </p>
           </div>
 
           <div className="flex items-center gap-2.5">
             {exportNotice && (
-              <span className="px-3 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-xs font-mono text-emerald-400">
+              <span className="px-3 py-1 rounded-lg bg-safe-bg border border-safe/30 text-xs font-mono text-emerald-400">
                 {exportNotice}
               </span>
             )}
@@ -357,7 +348,7 @@ export default function EventLogPage() {
             <button
               type="button"
               onClick={() => handleExport('csv')}
-              className="h-9 px-3 rounded-md bg-[#1E293B] hover:bg-[#334155] border border-[#334155] text-xs font-mono text-[#F9FAFB] flex items-center gap-1.5 transition-colors"
+              className="h-9 px-3 rounded-lg bg-muted hover:bg-card border border-border text-xs font-mono text-foreground flex items-center gap-1.5 transition-colors"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
               <span>Xuất CSV</span>
@@ -365,9 +356,9 @@ export default function EventLogPage() {
             <button
               type="button"
               onClick={() => handleExport('json')}
-              className="h-9 px-3 rounded-md bg-[#1E293B] hover:bg-[#334155] border border-[#334155] text-xs font-mono text-[#F9FAFB] flex items-center gap-1.5 transition-colors"
+              className="h-9 px-3 rounded-lg bg-muted hover:bg-card border border-border text-xs font-mono text-foreground flex items-center gap-1.5 transition-colors"
             >
-              <FileJson className="w-3.5 h-3.5 text-[#06B6D4]" />
+              <FileJson className="w-3.5 h-3.5 text-primary" />
               <span>Xuất JSON</span>
             </button>
 
@@ -376,7 +367,7 @@ export default function EventLogPage() {
               type="button"
               disabled={isRefreshing}
               onClick={handleRefreshEvents}
-              className="h-9 px-4 rounded-md bg-[#06B6D4] hover:bg-[#06B6D4]/90 disabled:opacity-50 text-[#0B0F19] font-bold text-xs font-mono flex items-center gap-1.5 transition-colors shadow-xs"
+              className="h-9 px-4 rounded-lg bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-foreground font-bold text-xs font-mono flex items-center gap-1.5 transition-colors shadow-xs"
             >
               <RotateCcw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
               <span>{isRefreshing ? 'Đang đồng bộ...' : 'Đồng bộ SQLite'}</span>
@@ -386,41 +377,41 @@ export default function EventLogPage() {
 
         {/* 4 Summary Cards (Surface Layer 1: Clean 1px border, subtle shadow) */}
         <section aria-label="Thống kê KPI an toàn" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 space-y-1 shadow-xs">
-            <div className="text-xs font-medium text-[#9CA3AF]">Tổng số sự kiện</div>
-            <div className="text-[28px] leading-[34px] font-bold font-mono tabular-nums text-[#F9FAFB]">
+          <div className="bg-card border border-border rounded-xl p-4 space-y-1 shadow-xs">
+            <div className="text-xs font-medium text-muted-foreground">Tổng số sự kiện</div>
+            <div className="text-[28px] leading-[34px] font-bold font-mono tabular-nums text-foreground">
               {counts.all} bản ghi
             </div>
-            <div className="text-xs font-mono text-[#64748B]">Cập nhật phiên làm việc</div>
+            <div className="text-xs font-mono text-muted-foreground/70">Cập nhật phiên làm việc</div>
           </div>
 
-          <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 space-y-1 shadow-xs">
-            <div className="text-xs font-medium text-[#9CA3AF]">Sự kiện Nguy hiểm</div>
+          <div className="bg-card border border-border rounded-xl p-4 space-y-1 shadow-xs">
+            <div className="text-xs font-medium text-muted-foreground">Sự kiện Nguy hiểm</div>
             <div className="text-[28px] leading-[34px] font-bold font-mono tabular-nums text-rose-400">
               {counts.danger} lần
             </div>
-            <div className="text-xs text-[#9CA3AF]">Buồn ngủ / Dùng điện thoại</div>
+            <div className="text-xs text-muted-foreground">Buồn ngủ / Dùng điện thoại</div>
           </div>
 
-          <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 space-y-1 shadow-xs">
-            <div className="text-xs font-medium text-[#9CA3AF]">Sự kiện Chú ý</div>
+          <div className="bg-card border border-border rounded-xl p-4 space-y-1 shadow-xs">
+            <div className="text-xs font-medium text-muted-foreground">Sự kiện Chú ý</div>
             <div className="text-[28px] leading-[34px] font-bold font-mono tabular-nums text-amber-400">
               {counts.warn} lần
             </div>
-            <div className="text-xs text-[#9CA3AF]">Ngáp / Quay đầu mất tập trung</div>
+            <div className="text-xs text-muted-foreground">Ngáp / Quay đầu mất tập trung</div>
           </div>
 
-          <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 space-y-1 shadow-xs">
-            <div className="text-xs font-medium text-[#9CA3AF]">Điểm An Toàn Hành Trình</div>
+          <div className="bg-card border border-border rounded-xl p-4 space-y-1 shadow-xs">
+            <div className="text-xs font-medium text-muted-foreground">Điểm An Toàn Hành Trình</div>
             <div className="text-[28px] leading-[34px] font-bold font-mono tabular-nums text-emerald-400">
               86/100 · Tốt
             </div>
-            <div className="text-xs text-[#9CA3AF]">Chuẩn đánh giá Euro NCAP</div>
+            <div className="text-xs text-muted-foreground">Chuẩn đánh giá Euro NCAP</div>
           </div>
         </section>
 
-        {/* Mẫu 1: Quick Filter Segmented Tabs kèm số đếm (1-Click Triage) */}
-        <section aria-label="Bộ lọc nhanh theo nhóm" className="flex flex-wrap items-center justify-between gap-3 bg-[#111827] border border-[#1F2937] rounded-xl p-2.5">
+        {/* Quick Filter Segmented Tabs kèm số đếm (1-Click Triage) */}
+        <section aria-label="Bộ lọc nhanh theo nhóm" className="flex flex-wrap items-center justify-between gap-3 bg-card border border-border rounded-xl p-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               { id: 'ALL' as const, label: 'Tất cả', count: counts.all },
@@ -436,16 +427,16 @@ export default function EventLogPage() {
                 onClick={() => setActiveTab(tab.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
                   activeTab === tab.id
-                    ? 'bg-[#1E293B] text-[#06B6D4] ring-1 ring-[#06B6D4]/40 font-semibold'
-                    : 'text-[#9CA3AF] hover:text-[#F9FAFB] hover:bg-[#1E293B]/50'
+                    ? 'bg-muted text-primary border border-border font-semibold shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
                 }`}
               >
                 <span>{tab.label}</span>
                 <span
                   className={`text-[11px] font-mono tabular-nums px-1.5 py-0.2 rounded-full ${
                     activeTab === tab.id
-                      ? 'bg-[#06B6D4]/20 text-[#06B6D4]'
-                      : 'bg-[#0B0F19] text-[#64748B]'
+                      ? 'bg-primary/20 text-primary'
+                      : 'bg-muted text-muted-foreground'
                   }`}
                 >
                   {tab.count}
@@ -457,21 +448,21 @@ export default function EventLogPage() {
           {/* Search & Source filter */}
           <div className="flex items-center gap-2">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 aria-label="Tìm kiếm theo mã sự kiện"
                 type="text"
                 placeholder="Tìm mã (#EVT-0892)..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-8 pl-8 pr-3 w-44 rounded-md bg-[#0B0F19] border border-[#334155] focus:border-[#06B6D4] text-xs font-mono text-[#F9FAFB] outline-none"
+                className="h-8 pl-8 pr-3 w-44 rounded-lg bg-muted border border-border focus:border-primary text-xs font-mono text-foreground outline-none transition-colors"
               />
             </div>
             <select
               aria-label="Lọc theo nguồn dữ liệu"
               value={sourceFilter}
               onChange={(e) => setSourceFilter(e.target.value as 'ALL' | 'Webcam Live' | 'Video Upload')}
-              className="h-8 px-2.5 rounded-md bg-[#0B0F19] border border-[#334155] text-xs text-[#F9FAFB] outline-none"
+              className="h-8 px-2.5 rounded-lg bg-muted border border-border text-xs text-foreground outline-none cursor-pointer"
             >
               <option value="ALL">Nguồn: Tất cả</option>
               <option value="Webcam Live">Webcam Live</option>
@@ -480,18 +471,18 @@ export default function EventLogPage() {
           </div>
         </section>
 
-        {/* Main Work Surface: Table with 5-6 Clean Columns & Hover-Reveal Actions */}
-        <section className="bg-[#111827] border border-[#1F2937] rounded-xl overflow-hidden shadow-xs">
+        {/* Main Work Surface: Table with Clean Columns & Hover-Reveal Actions */}
+        <section className="bg-card border border-border rounded-xl overflow-hidden shadow-xs">
           {fetchError && (
-            <div className="p-3.5 bg-rose-500/10 border-b border-rose-500/30 flex items-center justify-between text-xs text-rose-400">
+            <div className="p-3.5 bg-danger-bg border-b border-danger/30 flex items-center justify-between text-xs text-rose-300">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
                 <span>Không thể kết nối cơ sở dữ liệu: {fetchError}</span>
               </div>
               <button
                 type="button"
                 onClick={handleRefreshEvents}
-                className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 font-semibold text-xs transition-colors"
+                className="px-2.5 py-1 rounded-lg bg-danger/20 hover:bg-danger/30 font-semibold text-xs transition-colors"
               >
                 Thử lại
               </button>
@@ -505,7 +496,7 @@ export default function EventLogPage() {
           ) : (
             <div className={`overflow-x-auto ${isRefreshing ? 'opacity-60 transition-opacity' : ''}`}>
               <table className="w-full text-left border-collapse text-sm">
-                <thead className="bg-[#0B0F19] border-b border-[#1F2937] text-xs font-mono text-[#9CA3AF]">
+                <thead className="bg-muted border-b border-border text-xs font-mono text-muted-foreground">
                   <tr>
                     <th className="py-3 px-4">Mã SK &amp; Thời gian</th>
                     <th className="py-3 px-4">Loại hành vi &amp; Nguồn</th>
@@ -514,43 +505,43 @@ export default function EventLogPage() {
                     <th className="py-3 px-4 text-right">Chi tiết</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#1F2937]">
+                <tbody className="divide-y divide-border/60">
                   {filteredEvents.map((ev) => (
                     <tr
                       key={ev.id}
                       onClick={() => setInspectEvent(ev)}
-                      className="group hover:bg-[#1E293B]/50 cursor-pointer transition-colors"
+                      className="group hover:bg-muted/40 cursor-pointer transition-colors"
                     >
                       {/* Column 1: ID & Time */}
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-mono tabular-nums font-semibold text-[#06B6D4]">
+                        <div className="font-mono tabular-nums font-semibold text-primary">
                           #{ev.id}
                         </div>
-                        <div className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                        <div className="text-[11px] font-mono tabular-nums text-muted-foreground">
                           {ev.timestamp} · {ev.dateStr}
                         </div>
                       </td>
 
                       {/* Column 2: Behavior & Source */}
                       <td className="py-3 px-4">
-                        <div className="font-medium text-[#F9FAFB]">{ev.behavior}</div>
-                        <div className="text-xs text-[#64748B] font-mono">
+                        <div className="font-medium text-foreground">{ev.behavior}</div>
+                        <div className="text-xs text-muted-foreground font-mono">
                           {ev.source} · {ev.backend}
                         </div>
                       </td>
 
-                      {/* Column 3: Dot Status Badge (Visual Whispering) */}
+                      {/* Column 3: Dot Status Badge */}
                       <td className="py-3 px-4 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-mono font-medium ${
                             ev.severity === 'DANGER'
-                              ? 'bg-rose-500/10 text-rose-400 ring-1 ring-inset ring-rose-500/20'
-                              : 'bg-amber-500/10 text-amber-400 ring-1 ring-inset ring-amber-500/20'
+                              ? 'bg-danger-bg text-rose-300 border border-danger/30'
+                              : 'bg-warning-bg text-amber-300 border border-warning/30'
                           }`}
                         >
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${
-                              ev.severity === 'DANGER' ? 'bg-rose-500 animate-pulse' : 'bg-amber-500'
+                              ev.severity === 'DANGER' ? 'bg-danger animate-pulse' : 'bg-warning'
                             }`}
                           />
                           {ev.severity === 'DANGER' ? 'Nguy hiểm' : 'Cảnh báo'}
@@ -558,23 +549,23 @@ export default function EventLogPage() {
                       </td>
 
                       {/* Column 4: Key Metrics */}
-                      <td className="py-3 px-4 font-mono tabular-nums text-xs text-[#9CA3AF]">
-                        <div className="text-[#F9FAFB]">{ev.metricsSummary}</div>
-                        <div className="text-[11px] text-[#64748B] mt-0.5">
+                      <td className="py-3 px-4 font-mono tabular-nums text-xs text-muted-foreground">
+                        <div className="text-foreground">{ev.metricsSummary}</div>
+                        <div className="text-[11px] text-muted-foreground mt-0.5">
                           EAR: {ev.ear.toFixed(2)} | MAR: {ev.mar.toFixed(2)} | PERCLOS: {ev.perclos.toFixed(1)}%
                         </div>
                       </td>
 
                       {/* Column 5: Hover-Reveal Action Button */}
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2 opacity-80 group-hover:opacity-100 transition-opacity">
+                        <div className="inline-flex items-center gap-2 opacity-85 group-hover:opacity-100 transition-opacity">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               setInspectEvent(ev);
                             }}
-                            className="h-7 px-2.5 rounded bg-[#1E293B] hover:bg-[#06B6D4] text-[#06B6D4] hover:text-[#0B0F19] font-medium text-xs font-mono inline-flex items-center gap-1 transition-colors"
+                            className="h-7 px-2.5 rounded-md bg-muted hover:bg-primary text-primary hover:text-primary-foreground font-medium text-xs font-mono inline-flex items-center gap-1 transition-colors border border-border"
                           >
                             <span>Xem</span>
                             <ChevronRight className="w-3.5 h-3.5" />
@@ -590,7 +581,7 @@ export default function EventLogPage() {
         </section>
       </div>
 
-      {/* Mẫu 2: Slide-Over Drawer for Event Forensic Details */}
+      {/* Slide-Over Drawer for Event Forensic Details */}
       {inspectEvent && (
         <EventDetailsDrawer
           event={inspectEvent}

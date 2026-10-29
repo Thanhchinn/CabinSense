@@ -412,57 +412,6 @@ export interface LiveKeypoint2D {
   conf: number;
 }
 
-export interface LivePersonKeypoints {
-  trackId: number;
-  role: 'driver' | 'passenger';
-  bbox: [number, number, number, number]; // [x1, y1, x2, y2]
-  keypoints: Array<[number, number, number]>; // 17 COCO keypoints: [x, y, v]
-  /** null = unknown (seatbelt detection not implemented yet) */
-  seatbeltOk: boolean | null;
-  action?: string;
-}
-
-export interface LiveTelemetryPayload {
-  frameId?: number;
-  timestamp?: number;
-  perf?: {
-    fps: number;
-    totalMs: number;
-    detMs: number;
-    kptMs: number;
-    stgcnMs?: number;
-    engine?: string;
-    gpuUtilPct?: number;
-  };
-  state?: {
-    level: 'SAFE' | 'WARN' | 'DANGER' | 'CRITICAL';
-    code?: string;
-    bannerText?: string;
-    colorHex?: string;
-  };
-  dms?: {
-    faceDetected: boolean;
-    ear: number;
-    earThreshold?: number;
-    perclos60sPct: number;
-    mar: number;
-    yawnCount5m?: number;
-    headPose: { yaw: number; pitch: number; roll: number; gazeStatus?: string };
-    landmarks50?: Array<[number, number, number]>; // 50 facial landmarks: [x, y, conf]
-    driverBbox?: [number, number, number, number];
-  };
-  oms?: {
-    totalOccupants: number;
-    seats?: Record<string, { occupied: boolean; seatbelt?: boolean; action?: string }>;
-    persons17kpts?: LivePersonKeypoints[];
-    phonesBbox?: Array<[number, number, number, number]>;
-  };
-  latestEvent?: SafetyEventRecord;
-  /** JPEG data URL of the camera frame processed by the backend (data:image/jpeg;base64,...) */
-  frame?: string | null;
-  frameSize?: { width: number; height: number } | null;
-  videoSource?: string;
-  /** false while the backend reports a camera fault (no signal, covered, frozen) */
-  cameraOk?: boolean;
-}
+// Live telemetry types are inferred from the Zod contract that validates every WebSocket frame
+export type { LivePersonKeypoints, LiveTelemetryPayload } from './api-client';
 

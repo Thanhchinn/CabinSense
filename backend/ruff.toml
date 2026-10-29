@@ -1,0 +1,7 @@
+target-version = "py312"
+line-length = 120
+extend-exclude = [".venv", "weights"]
+
+[lint]
+# Pyflakes + pycodestyle errors + import sorting hygiene; formatting is not enforced yet.
+select = ["E4", "E7", "E9", "F", "W6", "B006", "B008", "UP006", "UP007"]

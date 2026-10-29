@@ -11,6 +11,7 @@ import hmac
 import secrets
 import threading
 import time
+from typing import Annotated
 from urllib.parse import urlencode
 
 from fastapi import Depends, HTTPException, WebSocket, status
@@ -22,7 +23,7 @@ _bearer = HTTPBearer(auto_error=False)
 
 
 def require_api_token(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)] = None,
 ) -> None:
     expected = settings.effective_api_token
     if credentials is None or not secrets.compare_digest(

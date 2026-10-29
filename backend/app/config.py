@@ -9,8 +9,18 @@ import os
 import secrets
 from functools import cached_property
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+def parse_roi(value: str) -> tuple[float, float, float, float]:
+    parts = [float(v) for v in value.split(",")]
+    if len(parts) != 4:
+        raise ValueError("DRIVER_ROI phải có dạng x1,y1,x2,y2")
+    x1, y1, x2, y2 = parts
+    if not (0.0 <= x1 < x2 <= 1.0 and 0.0 <= y1 < y2 <= 1.0):
+        raise ValueError("DRIVER_ROI phải nằm trong [0, 1] với x1 < x2 và y1 < y2")
+    return x1, y1, x2, y2
+
 
 ENV_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
 
@@ -48,9 +58,24 @@ class AppSettings(BaseSettings):
 
     # Retention: events (and their media) older than this are deleted; media folder is also
     # capped in size (oldest files removed first).
+    # Driver seat region in the camera image, normalized "x1,y1,x2,y2" (0..1). Faces / bodies outside it
+    # are never taken as the driver. Empty = whole frame (single-person webcam setups).
+    driver_roi: str = ""
+
     data_retention_days: int = Field(default=30, ge=1, le=3650)
     max_media_mb: int = Field(default=5120, ge=100)
     retention_interval_sec: int = Field(default=3600, ge=60)
+
+    @field_validator("driver_roi")
+    @classmethod
+    def _validate_driver_roi(cls, value: str) -> str:
+        if value.strip():
+            parse_roi(value)
+        return value
+
+    @cached_property
+    def driver_roi_rect(self) -> tuple[float, float, float, float] | None:
+        return parse_roi(self.driver_roi) if self.driver_roi.strip() else None
 
     @cached_property
     def allowed_origin_list(self) -> list[str]:

@@ -37,6 +37,7 @@ class SafetyFSM:
         distraction_duration: float = 1.5,
         perclos_threshold: float = 0.15,
         phone_duration: float = 1.2,
+        unbelted_duration: float = 3.0,
         no_face_duration: float = 2.0,
         episode_gap_sec: float = 3.0,
         clock: Callable[[], float] = time.monotonic,
@@ -50,6 +51,7 @@ class SafetyFSM:
         self.distraction_duration = distraction_duration
         self.perclos_threshold = perclos_threshold
         self.phone_duration = phone_duration
+        self.unbelted_duration = unbelted_duration
         self.no_face_duration = no_face_duration
         self.episode_gap_sec = episode_gap_sec
         self._clock = clock
@@ -59,6 +61,7 @@ class SafetyFSM:
         self.yawn_start: float | None = None
         self.distraction_start: float | None = None
         self.phone_start: float | None = None
+        self.unbelted_start: float | None = None
         self.no_face_start: float | None = None
 
         # Current episode (one recorded event per continuous condition)
@@ -123,7 +126,8 @@ class SafetyFSM:
         yawn_elapsed = (now - self.yawn_start) if self.yawn_start else 0.0
 
         # 4. Check Distraction (Head Yaw / Pitch away from road)
-        is_looking_away = abs(yaw) > self.yaw_threshold or pitch > self.pitch_down_threshold
+        # pitch < 0 means head down (see dms.solve_head_pose_pnp); the threshold is a positive magnitude
+        is_looking_away = abs(yaw) > self.yaw_threshold or pitch < -self.pitch_down_threshold
         if is_looking_away:
             if self.distraction_start is None:
                 self.distraction_start = now
@@ -141,7 +145,16 @@ class SafetyFSM:
 
         phone_elapsed = (now - self.phone_start) if self.phone_start else 0.0
 
-        # 6. Evaluate State Priorities (CRITICAL > WARNING > SAFE)
+        # 6. Check Unbelted Occupant
+        if unbelted:
+            if self.unbelted_start is None:
+                self.unbelted_start = now
+        else:
+            self.unbelted_start = None
+
+        unbelted_elapsed = (now - self.unbelted_start) if self.unbelted_start else 0.0
+
+        # 7. Evaluate State Priorities (CRITICAL > WARNING > SAFE)
 
         # --- CRITICAL CHECKS ---
         # A. Microsleep (Eyes closed >= 1.5s)
@@ -175,10 +188,10 @@ class SafetyFSM:
             self.current_reason = f"Phát hiện ngáp ngủ ({yawn_elapsed:.1f}s)"
             return self._build_result(now, should_record=True, event_type="YAWN", severity="LOW")
 
-        # F. Unbelted occupant
-        if unbelted:
+        # F. Unbelted occupant (>= 3.0s continuous)
+        if unbelted_elapsed >= self.unbelted_duration:
             self.current_state = "WARNING"
-            self.current_reason = "Hành khách chưa thắt dây an toàn!"
+            self.current_reason = f"Chưa thắt dây an toàn ({unbelted_elapsed:.1f}s)!"
             return self._build_result(now, should_record=True, event_type="UNBELTED", severity="MEDIUM")
 
         # --- SAFE STATE ---
@@ -202,6 +215,7 @@ class SafetyFSM:
             "YAWN": self.yawn_start,
             "DISTRACTION": self.distraction_start,
             "PHONE_USE": self.phone_start,
+            "UNBELTED": self.unbelted_start,
         }
         return onset_timers.get(event_type or "") is not None
 
@@ -210,6 +224,7 @@ class SafetyFSM:
         self.yawn_start = None
         self.distraction_start = None
         self.phone_start = None
+        self.unbelted_start = None
 
     def _build_result(
         self,

@@ -279,6 +279,13 @@ class DatabaseManager:
             conn.execute("UPDATE safety_events SET video_clip_path = NULL WHERE video_clip_path = ?", (stored_path,))
             conn.execute("UPDATE safety_events SET snapshot_path = NULL WHERE snapshot_path = ?", (stored_path,))
 
+    def get_active_calibration(self) -> dict[str, Any] | None:
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM calibration_profiles WHERE is_active = 1 ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            return dict(row) if row else None
+
     def get_calibration_profiles(self) -> list[dict[str, Any]]:
         with self._get_connection() as conn:
             rows = conn.execute("SELECT * FROM calibration_profiles ORDER BY id DESC").fetchall()

@@ -100,17 +100,21 @@ export default function EventDetailPage({
 
   if (!activeEvent) {
     return (
-      <main className="flex-1 bg-[#0B0F19] py-16 px-4 flex flex-col items-center justify-center text-center space-y-4">
-        <AlertTriangle className="w-10 h-10 text-[#F59E0B]" />
-        <h1 className="text-xl font-bold text-[#F9FAFB]">
-          Mã sự kiện không tồn tại hoặc đã bị xóa
-        </h1>
-        <p className="text-sm text-[#9CA3AF]">
-          Không tìm thấy hồ sơ pháp y cho mã sự kiện #{rawId}.
-        </p>
+      <main className="flex-1 bg-background text-foreground py-16 px-4 flex flex-col items-center justify-center text-center space-y-4">
+        <div className="w-14 h-14 rounded-full bg-warning-bg border border-warning/40 flex items-center justify-center text-amber-400">
+          <AlertTriangle className="w-8 h-8" />
+        </div>
+        <div className="space-y-1">
+          <h1 className="text-xl font-bold text-foreground">
+            Mã sự kiện không tồn tại hoặc đã bị xóa
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Không tìm thấy hồ sơ pháp y cho mã sự kiện #{rawId}.
+          </p>
+        </div>
         <Link
           href="/events"
-          className="h-9 px-4 rounded-[6px] bg-[#06B6D4] text-[#0B0F19] font-semibold text-xs inline-flex items-center gap-1.5"
+          className="h-9 px-4 rounded-lg bg-primary hover:bg-primary-hover text-primary-foreground font-semibold text-xs inline-flex items-center gap-1.5 transition-colors shadow-xs"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Quay về Nhật Ký Sự Kiện (/events)</span>
@@ -139,28 +143,28 @@ export default function EventDetailPage({
   };
 
   return (
-    <main className="flex-1 bg-[#0B0F19] py-6 px-4 sm:px-6 lg:px-8">
+    <main className="flex-1 bg-background text-foreground py-6 px-4 sm:px-6 lg:px-8 selection:bg-primary/20 selection:text-primary">
       <div className="max-w-[1400px] mx-auto space-y-6">
         {/* Top Breadcrumb & Event Header Bar */}
-        <section className="bg-[#111827] border border-[#1F2937] rounded-[8px] p-4 flex flex-wrap items-center justify-between gap-4">
+        <section className="bg-card border border-border rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 shadow-xs">
           <div className="flex flex-wrap items-center gap-3">
             <Link
               href="/events"
-              className="h-9 px-3 rounded-[6px] bg-[#1E293B] hover:bg-[#1E293B]/80 text-[#F9FAFB] border border-[#334155] text-xs font-medium inline-flex items-center gap-1.5"
+              className="h-9 px-3 rounded-lg bg-muted hover:bg-card text-muted-foreground hover:text-foreground border border-border text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-3.5 h-3.5 text-primary" />
               <span>Quay lại Nhật ký</span>
             </Link>
 
-            <span className="font-mono text-base font-bold text-[#F9FAFB]">
+            <span className="font-mono text-base font-bold text-foreground">
               #{activeEvent.id}
             </span>
 
             <span
-              className={`px-3 py-1 rounded text-xs font-mono font-bold ${
+              className={`px-3 py-1 rounded-md text-xs font-mono font-bold border ${
                 activeEvent.severity === 'DANGER'
-                  ? 'bg-[#EF4444]/20 text-[#EF4444] border border-[#EF4444]/50'
-                  : 'bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/50'
+                  ? 'bg-danger-bg text-rose-300 border-danger/40'
+                  : 'bg-warning-bg text-amber-300 border-warning/40'
               }`}
             >
               {activeEvent.severity === 'DANGER'
@@ -168,19 +172,21 @@ export default function EventDetailPage({
                 : `CHÚ Ý: ${activeEvent.behavior.toUpperCase()}`}
             </span>
 
-            <span className="text-xs font-mono text-[#9CA3AF]">
+            <span className="text-xs font-mono text-muted-foreground">
               Thời gian: {activeEvent.dateStr} {activeEvent.timestamp}
             </span>
           </div>
 
           <div className="flex items-center gap-3">
             {downloadMsg && (
-              <span className="text-xs font-mono text-[#10B981]">{downloadMsg}</span>
+              <span className="text-xs font-mono text-emerald-400 bg-safe-bg px-2.5 py-1 rounded-md border border-safe/30">
+                {downloadMsg}
+              </span>
             )}
             <button
               type="button"
               onClick={handleDownloadEvidence}
-              className="h-9 px-4 rounded-[6px] bg-[#06B6D4] hover:bg-[#06B6D4]/90 text-[#0B0F19] font-semibold text-xs flex items-center gap-2 transition-colors whitespace-nowrap"
+              className="h-9 px-4 rounded-lg bg-primary hover:bg-primary-hover text-primary-foreground font-semibold text-xs flex items-center gap-2 transition-colors whitespace-nowrap shadow-xs"
             >
               <Download className="w-4 h-4" />
               <span>Tải Trọn Bộ Bằng Chứng (.JSON + .MP4)</span>
@@ -191,16 +197,16 @@ export default function EventDetailPage({
         {/* Upper Half: 60% Left (5s Clip / Snapshot Viewer) - 40% Right (Forensic Metadata Card) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Left 60% (7/12) */}
-          <div className="lg:col-span-7 bg-[#111827] border border-[#1F2937] rounded-[8px] p-4 flex flex-col justify-between space-y-3">
+          <div className="lg:col-span-7 bg-card border border-border rounded-xl p-4 flex flex-col justify-between space-y-3 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1 p-1 rounded bg-[#0B0F19] border border-[#1F2937]">
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-muted border border-border">
                 <button
                   type="button"
                   onClick={() => setViewMode('clip')}
-                  className={`px-3 py-1 rounded text-xs font-medium ${
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
                     viewMode === 'clip'
-                      ? 'bg-[#1E293B] text-[#06B6D4]'
-                      : 'text-[#9CA3AF] hover:text-[#F9FAFB]'
+                      ? 'bg-card text-primary font-semibold shadow-xs border border-border/80'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   Đoạn Clip 5s Quanh Sự Kiện
@@ -212,95 +218,97 @@ export default function EventDetailPage({
                     setIsPlaying(false);
                     setSelectedIdx(50);
                   }}
-                  className={`px-3 py-1 rounded text-xs font-medium ${
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
                     viewMode === 'snapshot'
-                      ? 'bg-[#1E293B] text-[#06B6D4]'
-                      : 'text-[#9CA3AF] hover:text-[#F9FAFB]'
+                      ? 'bg-card text-primary font-semibold shadow-xs border border-border/80'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   Ảnh Snapshot Đỉnh Điểm (EAR {activeEvent.ear})
                 </button>
               </div>
 
-              <div className="flex items-center gap-3 text-xs text-[#9CA3AF]">
-                <label className="flex items-center gap-1.5 cursor-pointer">
+              <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                <label className="flex items-center gap-1.5 cursor-pointer hover:text-foreground transition-colors select-none">
                   <input
                     type="checkbox"
                     checked={show50Face}
                     onChange={(e) => setShow50Face(e.target.checked)}
-                    className="accent-[#06B6D4]"
+                    className="accent-primary"
                   />
                   <span>50 Điểm Mặt</span>
                 </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
+                <label className="flex items-center gap-1.5 cursor-pointer hover:text-foreground transition-colors select-none">
                   <input
                     type="checkbox"
                     checked={show17Oms}
                     onChange={(e) => setShow17Oms(e.target.checked)}
-                    className="accent-[#06B6D4]"
+                    className="accent-primary"
                   />
                   <span>17 Điểm Xương</span>
                 </label>
               </div>
             </div>
 
-            {/* Real evidence recorded by the AI server (signed, short-lived links) */}
+            {/* Real evidence recorded by the AI server */}
             {activeEvent.clipUrl && viewMode === 'clip' ? (
               <video
                 key={activeEvent.clipUrl}
                 src={`${BACKEND_BASE}${activeEvent.clipUrl}`}
                 controls
                 playsInline
-                className="w-full aspect-video rounded-[6px] bg-black border border-[#1F2937]"
+                className="w-full aspect-video rounded-xl bg-black border border-border"
               />
             ) : activeEvent.snapshotUrl && (viewMode === 'snapshot' || !DEMO_MODE) ? (
               // eslint-disable-next-line @next/next/no-img-element -- short-lived signed URL from the AI server
               <img
                 src={`${BACKEND_BASE}${activeEvent.snapshotUrl}`}
                 alt={`Ảnh chụp sự kiện ${activeEvent.id}`}
-                className="w-full aspect-video object-contain rounded-[6px] bg-black border border-[#1F2937]"
+                className="w-full aspect-video object-contain rounded-xl bg-black border border-border"
               />
             ) : !DEMO_MODE ? (
-              <div className="w-full aspect-video rounded-[6px] bg-[#0B0F19] border border-[#1F2937] flex items-center justify-center text-center p-4 text-xs text-[#9CA3AF]">
+              <div className="w-full aspect-video rounded-xl bg-muted border border-border flex items-center justify-center text-center p-4 text-xs text-muted-foreground">
                 {activeEvent.ongoing
                   ? 'Sự kiện đang diễn ra – clip bằng chứng sẽ có sau vài giây.'
                   : 'Sự kiện này không có ảnh hoặc clip bằng chứng.'}
               </div>
             ) : (
-            <CabinHudCanvas
-              scenario={currentPoint.ear < 0.22 ? 'drowsy' : activeEvent.scenarioType}
-              severity={currentPoint.ear < 0.22 ? 'DANGER' : 'SAFE'}
-              ear={currentPoint.ear}
-              mar={currentPoint.mar}
-              perclos={activeEvent.perclos}
-              yaw={currentPoint.yaw}
-              pitch={currentPoint.pitch}
-              roll={activeEvent.roll}
-              fps={58.4}
-              detMs={4.2}
-              kptMs={6.8}
-              stgcnMs={3.1}
-              show50FaceLandmarks={show50Face}
-              show17OmsKeypoints={show17Oms}
-              cameraLabel={`FORENSIC | Frame ${currentPoint.frame}/300 | t=${currentPoint.sec.toFixed(1)}s`}
-            />
+              <div className="rounded-xl border border-border overflow-hidden bg-muted">
+                <CabinHudCanvas
+                  scenario={currentPoint.ear < 0.22 ? 'drowsy' : activeEvent.scenarioType}
+                  severity={currentPoint.ear < 0.22 ? 'DANGER' : 'SAFE'}
+                  ear={currentPoint.ear}
+                  mar={currentPoint.mar}
+                  perclos={activeEvent.perclos}
+                  yaw={currentPoint.yaw}
+                  pitch={currentPoint.pitch}
+                  roll={activeEvent.roll}
+                  fps={58.4}
+                  detMs={4.2}
+                  kptMs={6.8}
+                  stgcnMs={3.1}
+                  show50FaceLandmarks={show50Face}
+                  show17OmsKeypoints={show17Oms}
+                  cameraLabel={`FORENSIC | Frame ${currentPoint.frame}/300 | t=${currentPoint.sec.toFixed(1)}s`}
+                />
+              </div>
             )}
 
-            {/* Frame-by-frame Playback Controls */}
-            <div className="bg-[#0B0F19] border border-[#1F2937] rounded-[6px] p-2.5 flex flex-wrap items-center justify-between gap-3">
+            {/* Frame-by-frame Playback Controls (Surface Layer 2: Recessed Inset) */}
+            <div className="bg-muted border border-border-subtle rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   aria-label="Lùi 1 frame"
                   onClick={() => setSelectedIdx((p) => Math.max(0, p - 1))}
-                  className="p-1.5 rounded bg-[#111827] hover:bg-[#1E293B] text-[#F9FAFB] border border-[#1F2937]"
+                  className="p-1.5 rounded-lg bg-card hover:bg-card/80 text-foreground border border-border transition-colors"
                 >
                   <SkipBack className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsPlaying((v) => !v)}
-                  className="h-8 px-3 rounded bg-[#06B6D4] text-[#0B0F19] font-semibold text-xs flex items-center gap-1.5"
+                  className="h-8 px-3 rounded-lg bg-primary hover:bg-primary-hover text-primary-foreground font-semibold text-xs flex items-center gap-1.5 transition-colors shadow-xs"
                 >
                   {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   <span>{isPlaying ? 'Tạm dừng' : 'Phát lại'}</span>
@@ -309,72 +317,72 @@ export default function EventDetailPage({
                   type="button"
                   aria-label="Tiến 1 frame"
                   onClick={() => setSelectedIdx((p) => Math.min(100, p + 1))}
-                  className="p-1.5 rounded bg-[#111827] hover:bg-[#1E293B] text-[#F9FAFB] border border-[#1F2937]"
+                  className="p-1.5 rounded-lg bg-card hover:bg-card/80 text-foreground border border-border transition-colors"
                 >
                   <SkipForward className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="font-mono tabular-nums text-xs text-[#9CA3AF]">
-                Frame <strong className="text-[#F9FAFB]">{currentPoint.frame}</strong> / 300 (
-                <strong className="text-[#06B6D4]">{currentPoint.sec.toFixed(1)}s</strong> / 10.0s) ·{' '}
-                EAR: <strong className={currentPoint.ear < 0.22 ? 'text-[#EF4444]' : 'text-[#10B981]'}>{currentPoint.ear.toFixed(2)}</strong>
+              <div className="font-mono tabular-nums text-xs text-muted-foreground">
+                Frame <strong className="text-foreground">{currentPoint.frame}</strong> / 300 (
+                <strong className="text-primary">{currentPoint.sec.toFixed(1)}s</strong> / 10.0s) ·{' '}
+                EAR: <strong className={currentPoint.ear < 0.22 ? 'text-rose-400' : 'text-emerald-400'}>{currentPoint.ear.toFixed(2)}</strong>
               </div>
             </div>
           </div>
 
           {/* Right 40% (5/12): Forensic Metadata Card */}
-          <div className="lg:col-span-5 bg-[#111827] border border-[#1F2937] rounded-[8px] p-5 flex flex-col justify-between space-y-4">
+          <div className="lg:col-span-5 bg-card border border-border rounded-xl p-5 flex flex-col justify-between space-y-4 shadow-xs">
             <div className="space-y-4">
-              <h2 className="text-base font-semibold uppercase tracking-wider text-[#F9FAFB] border-b border-[#1F2937] pb-2.5">
+              <h2 className="text-base font-semibold uppercase tracking-wider text-foreground border-b border-border pb-2.5">
                 Hồ Sơ Kỹ Thuật Lúc Vi Phạm (Forensic Metadata)
               </h2>
 
-              <dl className="divide-y divide-[#1F2937] text-xs font-mono tabular-nums">
+              <dl className="divide-y divide-border/60 text-xs font-mono tabular-nums">
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="font-sans text-[#9CA3AF]">Thời điểm bắt đầu – kết thúc</dt>
-                  <dd className="text-[#F9FAFB]">22:14:06.8 – 22:14:09.2</dd>
+                  <dt className="font-sans text-muted-foreground">Thời điểm bắt đầu – kết thúc</dt>
+                  <dd className="text-foreground">22:14:06.8 – 22:14:09.2</dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="font-sans text-[#9CA3AF]">Thời lượng kéo dài</dt>
-                  <dd className="text-[#EF4444] font-bold">
+                  <dt className="font-sans text-muted-foreground">Thời lượng kéo dài</dt>
+                  <dd className="text-rose-400 font-bold">
                     {activeEvent.durationSec.toFixed(1)}s (72 frames liên tiếp)
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="font-sans text-[#9CA3AF]">EAR thấp nhất / Hiện tại</dt>
-                  <dd className="text-[#EF4444] font-bold">
+                  <dt className="font-sans text-muted-foreground">EAR thấp nhất / Hiện tại</dt>
+                  <dd className="text-rose-400 font-bold">
                     {activeEvent.ear.toFixed(2)} (Frame hiện tại: {currentPoint.ear.toFixed(2)})
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="font-sans text-[#9CA3AF]">Chỉ số PERCLOS (Cửa sổ 60s)</dt>
-                  <dd className="text-[#EF4444] font-bold">{activeEvent.perclos.toFixed(1)}% (&gt; 15%)</dd>
+                  <dt className="font-sans text-muted-foreground">Chỉ số PERCLOS (Cửa sổ 60s)</dt>
+                  <dd className="text-rose-400 font-bold">{activeEvent.perclos.toFixed(1)}% (&gt; 15%)</dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="font-sans text-[#9CA3AF]">Góc đầu 3D (Yaw / Pitch / Roll)</dt>
-                  <dd className="text-[#F9FAFB]">
+                  <dt className="font-sans text-muted-foreground">Góc đầu 3D (Yaw / Pitch / Roll)</dt>
+                  <dd className="text-foreground">
                     Yaw {currentPoint.yaw}° | Pitch {currentPoint.pitch}° (Cúi gật)
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="font-sans text-[#9CA3AF]">Trạng thái Khoang lái OMS</dt>
-                  <dd className="text-[#10B981]">
+                  <dt className="font-sans text-muted-foreground">Trạng thái Khoang lái OMS</dt>
+                  <dd className="text-emerald-400">
                     {activeEvent.occupantCount} người · {activeEvent.seatbeltStatus}
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="font-sans text-[#9CA3AF]">Backend Suy Luận &amp; Độ trễ</dt>
-                  <dd className="text-[#06B6D4]">{activeEvent.backend} (16.8 ms/frame)</dd>
+                  <dt className="font-sans text-muted-foreground">Backend Suy Luận &amp; Độ trễ</dt>
+                  <dd className="text-primary">{activeEvent.backend} (16.8 ms/frame)</dd>
                 </div>
               </dl>
             </div>
 
-            <div className="p-3.5 rounded-[6px] bg-[#0B0F19] border border-[#1F2937] space-y-1">
-              <div className="text-xs font-semibold text-[#06B6D4]">
+            <div className="p-3.5 rounded-xl bg-muted border border-border-subtle space-y-1">
+              <div className="text-xs font-semibold text-primary">
                 Giải thích AI (Explainable AI Trigger):
               </div>
-              <p className="text-xs text-[#9CA3AF] leading-relaxed">
+              <p className="text-xs text-muted-foreground leading-relaxed">
                 Mô hình phát cảnh báo ĐỎ vì đường cong EAR (màu xanh lá) tụt xuống dưới ngưỡng cắt cá nhân 0.22 liên tục trong 2.4 giây (từ giây 3.8s đến 6.2s), đồng thời góc Pitch đầu cúi xuống -19.4°.
               </p>
             </div>
@@ -384,34 +392,34 @@ export default function EventDetailPage({
         {/* Lower Half: Full-width Synchronized Timeline Chart (10 seconds / 300 frames) */}
         <section
           aria-label="Đồ thị chuỗi thời gian đồng bộ 10 giây"
-          className="bg-[#111827] border border-[#1F2937] rounded-[8px] p-5 space-y-4"
+          className="bg-card border border-border rounded-xl p-5 space-y-4 shadow-xs"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-[#06B6D4]" />
-              <h2 className="text-base font-semibold uppercase tracking-wider text-[#F9FAFB]">
+              <Activity className="w-4 h-4 text-primary" />
+              <h2 className="text-base font-semibold uppercase tracking-wider text-foreground">
                 Biến Thiên EAR, MAR &amp; Góc Đầu Pitch (10 Giây / 300 Frames)
               </h2>
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-xs font-mono">
-              <span className="flex items-center gap-1.5 text-[#10B981]">
-                <span className="w-3 h-0.5 bg-[#10B981] inline-block" /> Đường EAR
+              <span className="flex items-center gap-1.5 text-emerald-400">
+                <span className="w-3 h-0.5 bg-emerald-400 inline-block" /> Đường EAR
               </span>
-              <span className="flex items-center gap-1.5 text-[#EF4444]">
-                <span className="w-3 h-0.5 border-t border-dashed border-[#EF4444] inline-block" /> Ngưỡng EAR 0.22
+              <span className="flex items-center gap-1.5 text-rose-400">
+                <span className="w-3 h-0.5 border-t border-dashed border-rose-500 inline-block" /> Ngưỡng EAR 0.22
               </span>
-              <span className="flex items-center gap-1.5 text-[#06B6D4]">
-                <span className="w-3 h-0.5 bg-[#06B6D4] inline-block" /> Góc Pitch cúi đầu
+              <span className="flex items-center gap-1.5 text-primary">
+                <span className="w-3 h-0.5 bg-primary inline-block" /> Góc Pitch cúi đầu
               </span>
-              <span className="flex items-center gap-1.5 text-[#EF4444]">
-                <span className="w-3 h-2.5 bg-[#EF4444]/25 border border-[#EF4444]/50 inline-block" /> Vùng vi phạm (3.8s – 6.2s)
+              <span className="flex items-center gap-1.5 text-rose-400">
+                <span className="w-3 h-2.5 bg-rose-500/25 border border-rose-500/50 inline-block" /> Vùng vi phạm (3.8s – 6.2s)
               </span>
             </div>
           </div>
 
           {/* Interactive SVG Chart */}
-          <div className="relative bg-[#0B0F19] border border-[#1F2937] rounded-[6px] p-4">
+          <div className="relative bg-muted border border-border-subtle rounded-xl p-4">
             <svg
               viewBox="0 0 1000 220"
               className="w-full h-52 overflow-visible cursor-crosshair"
@@ -426,7 +434,7 @@ export default function EventDetailPage({
                 const y = 190 - (val / 0.4) * 160;
                 return (
                   <g key={val}>
-                    <line x1="0" y1={y} x2="1000" y2={y} stroke="#1F2937" strokeWidth="1" />
+                    <line x1="0" y1={y} x2="1000" y2={y} stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
                     <text x="6" y={y - 4} fill="#64748B" fontSize="10" fontFamily="monospace">
                       EAR {val.toFixed(2)}
                     </text>
@@ -442,6 +450,7 @@ export default function EventDetailPage({
                 height="170"
                 fill="rgba(239, 68, 68, 0.16)"
                 stroke="rgba(239, 68, 68, 0.4)"
+                rx="6"
               />
               <text
                 x="500"
@@ -503,7 +512,7 @@ export default function EventDetailPage({
                 cy={190 - (currentPoint.ear / 0.4) * 160}
                 r="5"
                 fill={currentPoint.ear < 0.22 ? '#EF4444' : '#10B981'}
-                stroke="#0B0F19"
+                stroke="#090D16"
                 strokeWidth="2"
               />
 
@@ -525,7 +534,7 @@ export default function EventDetailPage({
 
             {/* Range Slider for smooth scrubbing */}
             <div className="mt-2 flex items-center gap-3">
-              <span className="text-xs font-mono text-[#9CA3AF] whitespace-nowrap">
+              <span className="text-xs font-mono text-muted-foreground whitespace-nowrap">
                 Tua từng frame:
               </span>
               <input
@@ -535,7 +544,7 @@ export default function EventDetailPage({
                 max="100"
                 value={selectedIdx}
                 onChange={(e) => setSelectedIdx(Number(e.target.value))}
-                className="w-full accent-[#06B6D4] cursor-pointer"
+                className="w-full accent-primary cursor-pointer"
               />
             </div>
           </div>

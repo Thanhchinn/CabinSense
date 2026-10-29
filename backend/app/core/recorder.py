@@ -81,20 +81,26 @@ class ClipRecorder:
     def __init__(self, pre_sec: float, post_sec: float):
         self.pre_sec = pre_sec
         self.post_sec = post_sec
+        self._stopped = threading.Event()
         self._jobs: queue.Queue[ClipJob | None] = queue.Queue()
         self._thread = threading.Thread(target=self._run, name="clip-recorder", daemon=True)
         self._thread.start()
 
     def schedule(self, job: ClipJob):
-        self._jobs.put(job)
+        if not self._stopped.is_set():
+            self._jobs.put(job)
 
     def stop(self, timeout: float = 5.0):
+        self._stopped.set()
         self._jobs.put(None)
         self._thread.join(timeout=timeout)
 
     def _run(self):
-        while True:
-            job = self._jobs.get()
+        while not self._stopped.is_set():
+            try:
+                job = self._jobs.get(timeout=0.5)
+            except queue.Empty:
+                continue
             if job is None:
                 return
             wait = job.event_time + self.post_sec - time.monotonic()

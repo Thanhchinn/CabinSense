@@ -139,6 +139,110 @@ export const CameraActionResponseSchema = z.object({
 });
 export type CameraActionResponse = z.infer<typeof CameraActionResponseSchema>;
 
+// --- WebSocket /ws/monitor messages ---
+
+/** Final result of a live calibration requested with {"action": "calibrate"}. */
+export const CalibrationWsMessageSchema = z.discriminatedUnion('status', [
+  z.object({
+    type: z.literal('calibration'),
+    status: z.literal('ok'),
+    profileId: z.number(),
+    profileName: z.string(),
+    earBaseline: z.number(),
+    earThreshold: z.number(),
+    yawZero: z.number(),
+    pitchZero: z.number(),
+    samplesUsed: z.number(),
+  }),
+  z.object({
+    type: z.literal('calibration'),
+    status: z.literal('failed'),
+    reason: z.string(),
+  }),
+]);
+export type CalibrationWsMessage = z.infer<typeof CalibrationWsMessageSchema>;
+
+/** Progress embedded in telemetry frames while calibration samples are collected. */
+export const CalibrationProgressSchema = z.object({
+  status: z.literal('collecting'),
+  progress: z.number().min(0).max(1),
+  remainingSec: z.number(),
+});
+export type CalibrationProgress = z.infer<typeof CalibrationProgressSchema>;
+
+const Box4Schema = z.tuple([z.number(), z.number(), z.number(), z.number()]);
+const Point3Schema = z.tuple([z.number(), z.number(), z.number()]);
+
+export const LivePersonKeypointsSchema = z.object({
+  trackId: z.number(),
+  role: z.enum(['driver', 'passenger']),
+  bbox: Box4Schema, // normalized [x1, y1, x2, y2]
+  keypoints: z.array(Point3Schema), // 17 COCO keypoints: [x, y, confidence]
+  /** null = seatbelt state could not be determined for this person */
+  seatbeltOk: z.boolean().nullable(),
+  phoneDetected: z.boolean().optional(),
+  action: z.string().optional(),
+});
+export type LivePersonKeypoints = z.infer<typeof LivePersonKeypointsSchema>;
+
+/** One telemetry frame of /ws/monitor (also used for camera-fault / camera-stopped notices). */
+export const LiveTelemetrySchema = z.object({
+  frameId: z.number().optional(),
+  timestamp: z.number().optional(),
+  perf: z
+    .object({
+      fps: z.number(),
+      totalMs: z.number(),
+      detMs: z.number(),
+      kptMs: z.number(),
+      stgcnMs: z.number().optional(),
+      engine: z.string().optional(),
+    })
+    .optional(),
+  state: z
+    .object({
+      level: z.enum(['SAFE', 'WARN', 'DANGER', 'CRITICAL']),
+      code: z.string().optional(),
+      bannerText: z.string().optional(),
+    })
+    .optional(),
+  dms: z
+    .object({
+      faceDetected: z.boolean(),
+      ear: z.number(),
+      earThreshold: z.number().optional(),
+      perclos60sPct: z.number(),
+      /** false until the 60 s window holds enough data (PERCLOS is not judged before that) */
+      perclosReady: z.boolean().optional(),
+      perclosObservedSec: z.number().optional(),
+      mar: z.number(),
+      headPose: z.object({
+        yaw: z.number(),
+        pitch: z.number(), // < 0 = head down
+        roll: z.number(),
+        gazeStatus: z.string().optional(),
+      }),
+      landmarks50: z.array(Point3Schema).optional(),
+      driverBbox: Box4Schema.nullish().transform((box) => box ?? undefined),
+    })
+    .optional(),
+  oms: z
+    .object({
+      totalOccupants: z.number(),
+      persons17kpts: z.array(LivePersonKeypointsSchema).optional(),
+      phonesBbox: z.array(Box4Schema).optional(),
+    })
+    .optional(),
+  /** JPEG data URL of the frame processed by the backend (null when the browser sent the frame) */
+  frame: z.string().nullish(),
+  frameSize: z.object({ width: z.number(), height: z.number() }).nullish(),
+  videoSource: z.string().optional(),
+  /** false while the backend reports a camera fault or the camera is stopped */
+  cameraOk: z.boolean().optional(),
+  calibration: CalibrationProgressSchema.nullish(),
+});
+export type LiveTelemetryPayload = z.infer<typeof LiveTelemetrySchema>;
+
 export const WsTicketResponseSchema = z.object({
   ticket: z.string(),
   expires_in: z.number(),

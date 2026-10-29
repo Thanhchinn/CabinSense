@@ -157,6 +157,30 @@ class TestWebSocketSendSerialization(CameraTestCase):
                 self.assertEqual(pongs, 10)
 
 
+class TestLiveCalibration(CameraTestCase):
+    def test_calibration_without_a_face_is_rejected_with_guidance(self):
+        with TestClient(app) as client:
+            with self._connect(client, "server") as ws:
+                ws.receive_json()
+                ws.send_json({"action": "calibrate", "profile_name": "Tài xế A"})
+                progress_seen, result = False, None
+                deadline = time.monotonic() + 15.0
+                while time.monotonic() < deadline:
+                    msg = ws.receive_json()
+                    if (msg.get("calibration") or {}).get("status") == "collecting":
+                        progress_seen = True
+                    if msg.get("type") == "calibration":
+                        result = msg
+                        break
+            self.assertTrue(progress_seen, "progress must be reported while collecting")
+            self.assertIsNotNone(result)
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("khuôn mặt", result["reason"])
+            # Nothing stored or applied from an unusable recording
+            self.assertIsNone(main_module.db.get_active_calibration())
+            self.assertEqual(main_module.pose_zeros, (0.0, 0.0))
+
+
 class TestUtcTimestamps(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

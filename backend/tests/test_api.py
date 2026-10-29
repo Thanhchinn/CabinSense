@@ -287,10 +287,23 @@ class TestSessionIsolation(ApiTestCase):
         payload = {"profile_name": "Bound", "baseline_ear": 0.5, "baseline_mar": 0.5,
                    "baseline_yaw": 0, "baseline_pitch": 0}
         data = self.client.post("/api/calibration/apply", json=payload, headers=AUTH).json()
-        self.assertLessEqual(data["active_thresholds"]["ear_threshold"], 0.35)
-        self.assertLessEqual(data["active_thresholds"]["yawn_mar_threshold"], 1.0)
+        # Spec: clamp(0.75 x baseline, 0.16, 0.28) -> 0.375 is capped at 0.28
+        self.assertEqual(data["active_thresholds"]["ear_threshold"], 0.28)
         persisted = self.client.get("/api/settings", headers=AUTH).json()
         self.assertEqual(persisted["ear_threshold"], data["active_thresholds"]["ear_threshold"])
+
+    def test_calibration_pose_zeros_reach_running_sessions(self):
+        session = main_module.new_session()
+        try:
+            payload = {"profile_name": "Cột A", "baseline_ear": 0.30, "baseline_mar": 0.1,
+                       "baseline_yaw": 12.5, "baseline_pitch": -6.0}
+            data = self.client.post("/api/calibration/apply", json=payload, headers=AUTH).json()
+            self.assertEqual((data["yaw_zero"], data["pitch_zero"]), (12.5, -6.0))
+            self.assertEqual(session.pose_zeros, (12.5, -6.0))
+            self.assertEqual(main_module.db.get_active_calibration()["baseline_yaw"], 12.5)
+        finally:
+            main_module.drop_session(session)
+            main_module.apply_pose_zeros((0.0, 0.0))
 
 
 class TestCameraFaultEndToEnd(ApiTestCase):

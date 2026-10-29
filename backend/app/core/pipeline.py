@@ -29,20 +29,33 @@ def _norm_box(box, w: int, h: int) -> list[float]:
 
 
 class PipelineSession:
-    def __init__(self, model: YOLO, model_lock: threading.Lock, fsm_thresholds: dict[str, float]):
+    def __init__(
+        self,
+        model: YOLO,
+        model_lock: threading.Lock,
+        fsm_thresholds: dict[str, float],
+        pose_zeros: tuple[float, float] = (0.0, 0.0),
+        driver_roi: tuple[float, float, float, float] | None = None,
+    ):
         self.model = model
         self.model_lock = model_lock
         self.fsm = SafetyFSM(**fsm_thresholds)
-        self.dms = FacialLandmarksSynthesizer()
-        self.oms = OccupantAnalyzer(is_lhd=True)
+        self.dms = FacialLandmarksSynthesizer(driver_roi=driver_roi)
+        self.oms = OccupantAnalyzer(is_lhd=True, driver_roi=driver_roi)
         self.lock = threading.Lock()
         # Database id of the event of the currently open episode (owned by this session)
         self.open_event_id: int | None = None
+        # Camera mounting offset (yaw0, pitch0) from the driver's calibration
+        self.pose_zeros = pose_zeros
 
     def apply_thresholds(self, fsm_thresholds: dict[str, float]):
         with self.lock:
             for attr, value in fsm_thresholds.items():
                 setattr(self.fsm, attr, value)
+
+    def apply_pose_zeros(self, pose_zeros: tuple[float, float]):
+        with self.lock:
+            self.pose_zeros = pose_zeros
 
     def report_camera_fault(self, reason: str) -> dict[str, Any]:
         with self.lock:
@@ -70,7 +83,19 @@ class PipelineSession:
                 raw_detections.append({"bbox": boxes[b_idx].tolist(), "keypoints": k_data, "track_id": b_idx + 1})
 
         t1 = time.perf_counter()
-        occupants = self.oms.analyze_persons(raw_detections, width, height, primary_is_driver=True)
+        # DMS first: the driver's face (largest face in the driver-seat ROI) decides which body is the driver
+        dms_res = self.dms.process_frame(
+            frame=frame,
+            t_now=time.time(),
+            ear_thresh=self.fsm.ear_threshold,
+            calib_zeros=(self.pose_zeros[0], self.pose_zeros[1], 0.0),
+        )
+        perclos_ready = bool(dms_res.get("perclos_ready", False))
+
+        occupants = self.oms.analyze_persons(
+            raw_detections, width, height, primary_is_driver=True, frame=frame,
+            driver_hint=dms_res.get("face_center_px"),
+        )
         driver_occ = next((o for o in occupants if o["role"] == "driver"), None)
         driver_detected = driver_occ is not None
 
@@ -81,28 +106,34 @@ class PipelineSession:
         phone_detected = bool(driver_occ["phoneDetected"]) if driver_occ else False
         phones_bbox: list[list[float]] = []
 
-        # Run high-precision DMS via MediaPipe FaceLandmarker (EAR, MAR, Head Pose, 50 Landmarks)
-        dms_res = self.dms.process_frame(frame=frame, t_now=time.time(), ear_thresh=self.fsm.ear_threshold)
+        if driver_occ and driver_occ.get("phoneBbox"):
+            phones_bbox.append(_norm_box(driver_occ["phoneBbox"], width, height))
 
         if dms_res["face_detected"]:
             driver_detected = True
             ear = dms_res["ear"]
             mar = dms_res["mar"]
-            perclos = dms_res["perclos_60s_pct"]
+            # Not judged until the PERCLOS window has enough data (no false alarm right after start)
+            perclos = dms_res["perclos_60s_pct"] if perclos_ready else 0.0
             yaw = dms_res["head_pose"]["yaw"]
             pitch = dms_res["head_pose"]["pitch"]
             roll = dms_res["head_pose"]["roll"]
             gaze_status = dms_res["head_pose"]["gaze_status"]
             landmarks50 = dms_res.get("landmarks_50", [])
 
-        if driver_detected and raw_detections and phone_detected:
-            k = raw_detections[0]["keypoints"]
-            rw = k[10, :2]
-            phones_bbox.append(_norm_box([rw[0] - 25, rw[1] - 40, rw[0] + 25, rw[1] + 40], width, height))
+        if driver_occ and phone_detected and not phones_bbox:
+            # Phone still confirmed (hysteresis) but no hand box this frame: box the DRIVER's most visible wrist
+            wrists = [kp for kp in driver_occ["keypoints"] if kp["name"] in ("left_wrist", "right_wrist")]
+            wrist = max(wrists, key=lambda kp: kp["confidence"])
+            wx, wy = wrist["x"], wrist["y"]
+            phones_bbox.append(_norm_box([wx - 25, wy - 40, wx + 25, wy + 40], width, height))
+
+        # Seatbelt violation check: driver or any passenger explicitly unbelted
+        unbelted = any(occ.get("seatbeltFastened") is False for occ in occupants)
 
         fsm_res = self.fsm.update(
             driver_detected=driver_detected, ear=ear, mar=mar, yaw=yaw, pitch=pitch,
-            roll=roll, perclos=perclos, phone_detected=phone_detected,
+            roll=roll, perclos=perclos, phone_detected=phone_detected, unbelted=unbelted,
         )
         kpt_ms = (time.perf_counter() - t1) * 1000
 
@@ -116,8 +147,8 @@ class PipelineSession:
                     [round(kp["x"] / width, 4), round(kp["y"] / height, 4), kp["confidence"]]
                     for kp in occ["keypoints"]
                 ],
-                # None = unknown (seatbelt detection not implemented)
                 "seatbeltOk": occ["seatbeltFastened"],
+                "phoneDetected": occ["phoneDetected"],
                 "action": occ["occupantStatus"],
             })
 
@@ -135,6 +166,7 @@ class PipelineSession:
         return {
             "fsm": fsm_res,
             "raw": {"ear": ear, "mar": mar, "perclos": perclos, "yaw": yaw, "pitch": pitch, "roll": roll,
+                    "face": bool(dms_res["face_detected"]),
                     "phone": phone_detected, "occupants": len(occupants), "driver": driver_detected},
             "det_ms": det_ms,
             "kpt_ms": kpt_ms,
@@ -145,6 +177,8 @@ class PipelineSession:
                     "ear": round(ear, 3),
                     "earThreshold": self.fsm.ear_threshold,
                     "perclos60sPct": round(perclos * 100.0, 1),
+                    "perclosReady": perclos_ready,
+                    "perclosObservedSec": dms_res.get("perclos_observed_sec", 0.0),
                     "mar": round(mar, 3),
                     "headPose": {"yaw": round(yaw, 1), "pitch": round(pitch, 1), "roll": round(roll, 1),
                                  "gazeStatus": gaze_status},

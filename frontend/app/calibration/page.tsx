@@ -28,7 +28,7 @@ export default function CalibrationPage() {
     return (
       <DemoOnlyNotice
         feature="Hiệu chuẩn tài xế"
-        reason="Quy trình hiệu chuẩn hiện dùng mẫu EAR tổng hợp, chưa đo từ khuôn mặt tài xế; áp dụng sẽ làm sai ngưỡng cảnh báo."
+        reason="Trang này chỉ minh họa bằng mẫu EAR tổng hợp. Hiệu chuẩn thật: mở Giám sát, bật camera, nhìn thẳng về phía trước rồi bấm nút Hiệu chuẩn (5 giây)."
       />
     );
   }
@@ -110,15 +110,15 @@ function CalibrationPageDemo() {
   const progressPct = Math.round((frameCount / 150) * 100);
 
   return (
-    <main className="flex-1 bg-[#0B0F19] py-6 px-4 sm:px-6 lg:px-8">
+    <main className="flex-1 bg-background text-foreground py-6 px-4 sm:px-6 lg:px-8 selection:bg-primary/20 selection:text-primary">
       <div className="max-w-[1360px] mx-auto space-y-6">
         {/* Page Heading */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-[#F9FAFB]">
+            <h1 className="text-2xl font-bold text-foreground">
               Hiệu Chuẩn Sinh Trắc Học Tài Xế &amp; Góc Camera
             </h1>
-            <p className="text-sm text-[#9CA3AF]">
+            <p className="text-sm text-muted-foreground">
               Đo EAR chuẩn khi mắt mở tự nhiên (loại bỏ nhiễu chớp mắt bằng phân vị thứ 90) và góc Pitch/Yaw gốc trong 150 frames.
             </p>
           </div>
@@ -127,10 +127,10 @@ function CalibrationPageDemo() {
             <button
               type="button"
               onClick={() => setOutOfBounds((v) => !v)}
-              className={`h-8 px-3 rounded-lg border text-xs font-mono transition-colors ${
+              className={`h-9 px-3 rounded-lg border text-xs font-mono transition-colors ${
                 outOfBounds
-                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
-                  : 'bg-[#111827] border-[#1F2937] text-[#9CA3AF] hover:text-[#F9FAFB]'
+                  ? 'bg-warning-bg border-warning/40 text-amber-300'
+                  : 'bg-muted border-border text-muted-foreground hover:text-foreground'
               }`}
             >
               {outOfBounds ? 'Mô phỏng: Lệch tâm Oval' : 'Mô phỏng góc lệch'}
@@ -141,7 +141,7 @@ function CalibrationPageDemo() {
         {/* Top Stepper Bar (Surface Layer 1: Clean 1px border, shadow-xs) */}
         <section
           aria-label="Tiến trình hiệu chuẩn 3 bước"
-          className="min-h-[56px] bg-[#111827] border border-[#1F2937] rounded-xl px-4 py-3 grid grid-cols-1 md:grid-cols-3 gap-3 items-center shadow-xs"
+          className="min-h-[56px] bg-card border border-border rounded-xl px-4 py-3 grid grid-cols-1 md:grid-cols-3 gap-3 items-center shadow-xs"
         >
           {STEPS.map((step) => {
             const isCurrent = activeStep === step.id;
@@ -153,13 +153,13 @@ function CalibrationPageDemo() {
                 onClick={() => setActiveStep(step.id as 1 | 2 | 3)}
                 className={`px-3.5 py-2 rounded-lg border text-left flex items-center gap-2.5 transition-all ${
                   isCurrent
-                    ? 'bg-[#1E293B] border-[#06B6D4]/60 text-[#06B6D4] ring-1 ring-[#06B6D4]/30'
+                    ? 'bg-muted border-primary/60 text-primary ring-1 ring-primary/30 shadow-xs'
                     : isDone
-                    ? 'bg-[#0B0F19] border-emerald-500/30 text-emerald-400'
-                    : 'bg-[#0B0F19] border-[#1F2937] text-[#9CA3AF]'
+                    ? 'bg-muted/60 border-safe/40 text-emerald-400'
+                    : 'bg-muted/40 border-border text-muted-foreground'
                 }`}
               >
-                <span className="w-6 h-6 rounded-full bg-[#111827] border border-current flex items-center justify-center font-mono text-xs font-bold shrink-0">
+                <span className="w-6 h-6 rounded-full bg-card border border-current flex items-center justify-center font-mono text-xs font-bold shrink-0">
                   {step.id}
                 </span>
                 <span className="text-xs sm:text-sm font-medium truncate">{step.title}</span>
@@ -171,42 +171,44 @@ function CalibrationPageDemo() {
         {/* Main 2-Column Split (60% Left Camera Guide - 40% Right Baseline Result Card) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column (7/12 ~ 60%) */}
-          <div className="lg:col-span-7 bg-[#111827] border border-[#1F2937] rounded-xl p-5 space-y-4 shadow-xs">
+          <div className="lg:col-span-7 bg-card border border-border rounded-xl p-5 space-y-4 shadow-xs">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#F9FAFB]">
-                <ScanFace className="w-4 h-4 text-[#06B6D4]" />
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <ScanFace className="w-4 h-4 text-primary" />
                 <span>Khung Căn Chỉnh Khuôn Mặt (Oval Alignment Guide)</span>
               </div>
-              <span className="text-xs font-mono text-[#9CA3AF]">
+              <span className="text-xs font-mono text-muted-foreground">
                 {outOfBounds ? 'CẢNH BÁO: Lệch tâm Oval' : 'Tâm khuôn mặt: Đạt chuẩn'}
               </span>
             </div>
 
-            <CabinHudCanvas
-              scenario="normal"
-              severity={outOfBounds ? 'WARN' : 'SAFE'}
-              ear={measuredResult.earBaseline}
-              mar={measuredResult.marBaseline}
-              perclos={2.4}
-              yaw={measuredResult.yawBaseline}
-              pitch={measuredResult.pitchBaseline}
-              roll={0.0}
-              fps={58.4}
-              detMs={4.2}
-              kptMs={6.8}
-              stgcnMs={3.1}
-              showOvalGuide={true}
-              ovalOutOfBounds={outOfBounds}
-              show17OmsKeypoints={false}
-            />
+            <div className="rounded-xl border border-border overflow-hidden bg-muted">
+              <CabinHudCanvas
+                scenario="normal"
+                severity={outOfBounds ? 'WARN' : 'SAFE'}
+                ear={measuredResult.earBaseline}
+                mar={measuredResult.marBaseline}
+                perclos={2.4}
+                yaw={measuredResult.yawBaseline}
+                pitch={measuredResult.pitchBaseline}
+                roll={0.0}
+                fps={58.4}
+                detMs={4.2}
+                kptMs={6.8}
+                stgcnMs={3.1}
+                showOvalGuide={true}
+                ovalOutOfBounds={outOfBounds}
+                show17OmsKeypoints={false}
+              />
+            </div>
 
             {/* Sample Progress Bar & Instruction (Recessed Layer 2) */}
-            <div className="bg-[#0B0F19] rounded-xl p-4 space-y-3">
+            <div className="bg-muted border border-border-subtle rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                <span className="text-[#F9FAFB] font-semibold">
+                <span className="text-foreground font-semibold">
                   Đang lấy mẫu: {frameCount}/150 frames ({progressPct}%)
                 </span>
-                <span className={frameCount === 150 ? 'text-emerald-400 font-bold' : 'text-[#06B6D4]'}>
+                <span className={frameCount === 150 ? 'text-emerald-400 font-bold' : 'text-primary'}>
                   {frameCount === 150
                     ? '100% Hoàn tất'
                     : isSampling
@@ -215,26 +217,26 @@ function CalibrationPageDemo() {
                 </span>
               </div>
 
-              <div className="w-full h-2.5 bg-[#1E293B] rounded-full overflow-hidden">
+              <div className="w-full h-2 bg-card border border-border-subtle rounded-full overflow-hidden">
                 <div
                   className={`h-full transition-all ${
                     outOfBounds
-                      ? 'bg-amber-400'
+                      ? 'bg-warning'
                       : frameCount === 150
-                      ? 'bg-emerald-400'
-                      : 'bg-[#06B6D4]'
+                      ? 'bg-safe'
+                      : 'bg-primary'
                   }`}
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
 
               {outOfBounds ? (
-                <div className="flex items-center gap-2 text-xs font-medium text-amber-400">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                <div className="flex items-center gap-2 text-xs font-medium text-amber-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
                   <span>Vui lòng đưa khuôn mặt vào giữa khung Oval để tiếp tục thu thập mẫu.</span>
                 </div>
               ) : (
-                <p className="text-xs text-[#9CA3AF]">
+                <p className="text-xs text-muted-foreground">
                   Vui lòng nhìn thẳng vào camera và chớp mắt tự nhiên trong 5 giây...
                 </p>
               )}
@@ -242,11 +244,11 @@ function CalibrationPageDemo() {
           </div>
 
           {/* Right Column (5/12 ~ 40%): Baseline Result Card */}
-          <div className="lg:col-span-5 bg-[#111827] border border-[#1F2937] rounded-xl p-5 space-y-5 shadow-xs">
-            <div className="flex items-center justify-between border-b border-[#1F2937] pb-3">
+          <div className="lg:col-span-5 bg-card border border-border rounded-xl p-5 space-y-5 shadow-xs">
+            <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2">
-                <Sliders className="w-4 h-4 text-[#06B6D4]" />
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                <Sliders className="w-4 h-4 text-primary" />
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-foreground">
                   Hồ Sơ Sinh Trắc Học Cá Nhân
                 </h2>
               </div>
@@ -255,7 +257,7 @@ function CalibrationPageDemo() {
 
             {/* Driver Profile Name Input */}
             <div className="space-y-1.5">
-              <label htmlFor="driver-name-input" className="block text-xs text-[#9CA3AF]">
+              <label htmlFor="driver-name-input" className="block text-xs text-muted-foreground">
                 Tên Hồ Sơ Tài Xế
               </label>
               <input
@@ -263,48 +265,48 @@ function CalibrationPageDemo() {
                 type="text"
                 value={driverName}
                 onChange={(e) => setDriverName(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg bg-[#0B0F19] border border-[#334155] focus:border-[#06B6D4] text-sm text-[#F9FAFB] outline-none"
+                className="w-full h-9 px-3 rounded-lg bg-muted border border-border focus:border-primary text-sm text-foreground outline-none transition-colors"
               />
             </div>
 
             {/* Biometric Baseline Readout Grid (Recessed Layer 2) */}
             <div className="grid grid-cols-2 gap-3 font-mono tabular-nums">
-              <div className="bg-[#0B0F19] rounded-xl p-3.5 space-y-1">
-                <div className="text-xs text-[#9CA3AF]">EAR mở chuẩn</div>
-                <div className="text-2xl font-bold text-[#F9FAFB]">
+              <div className="bg-muted border border-border-subtle rounded-xl p-3.5 space-y-1">
+                <div className="text-xs text-muted-foreground">EAR mở chuẩn</div>
+                <div className="text-2xl font-bold text-foreground">
                   {measuredResult.earBaseline.toFixed(2)}
                 </div>
-                <div className="text-[11px] text-[#64748B]">Trung bình 150 frames</div>
+                <div className="text-[11px] text-muted-foreground/70">Trung bình 150 frames</div>
               </div>
 
-              <div className="bg-[#0B0F19] border border-[#06B6D4]/40 rounded-xl p-3.5 space-y-1">
-                <div className="text-xs text-[#06B6D4] font-medium">Ngưỡng cảnh báo mới</div>
+              <div className="bg-muted border border-primary/40 rounded-xl p-3.5 space-y-1 shadow-xs">
+                <div className="text-xs text-primary font-medium">Ngưỡng cảnh báo mới</div>
                 <div className="text-2xl font-bold text-emerald-400">
                   {measuredResult.earThreshold.toFixed(2)}
                 </div>
-                <div className="text-[11px] text-[#9CA3AF]">= 75% EAR mở chuẩn</div>
+                <div className="text-[11px] text-muted-foreground">= 75% EAR mở chuẩn</div>
               </div>
 
-              <div className="bg-[#0B0F19] rounded-xl p-3.5 space-y-1">
-                <div className="text-xs text-[#9CA3AF]">MAR ngậm / ngáp</div>
-                <div className="text-lg font-bold text-[#F9FAFB]">
+              <div className="bg-muted border border-border-subtle rounded-xl p-3.5 space-y-1">
+                <div className="text-xs text-muted-foreground">MAR ngậm / ngáp</div>
+                <div className="text-lg font-bold text-foreground">
                   {measuredResult.marBaseline.toFixed(2)} / {measuredResult.marThreshold.toFixed(2)}
                 </div>
-                <div className="text-[11px] text-[#64748B]">Chuẩn khẩu hình miệng</div>
+                <div className="text-[11px] text-muted-foreground/70">Chuẩn khẩu hình miệng</div>
               </div>
 
-              <div className="bg-[#0B0F19] rounded-xl p-3.5 space-y-1">
-                <div className="text-xs text-[#9CA3AF]">Góc Pitch / Yaw gốc</div>
-                <div className="text-lg font-bold text-[#F9FAFB]">
+              <div className="bg-muted border border-border-subtle rounded-xl p-3.5 space-y-1">
+                <div className="text-xs text-muted-foreground">Góc Pitch / Yaw gốc</div>
+                <div className="text-lg font-bold text-foreground">
                   {measuredResult.pitchBaseline.toFixed(1)}° / {measuredResult.yawBaseline.toFixed(1)}°
                 </div>
-                <div className="text-[11px] text-[#64748B]">Bù góc đặt camera</div>
+                <div className="text-[11px] text-muted-foreground/70">Bù góc đặt camera</div>
               </div>
             </div>
 
             {/* Success Banner */}
             {(frameCount === 150 || savedSuccess) && (
-              <div className="p-3.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-400 flex items-start gap-2.5">
+              <div className="p-3.5 rounded-xl bg-safe-bg border border-safe/30 text-xs text-emerald-300 flex items-start gap-2.5">
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
                 <span>
                   Hiệu chuẩn hoàn tất! Ngưỡng EAR cá nhân đã cập nhật thành{' '}
@@ -319,7 +321,7 @@ function CalibrationPageDemo() {
                 <button
                   type="button"
                   onClick={handleStartSampling}
-                  className="h-9 px-3.5 rounded-lg bg-[#1E293B] hover:bg-[#334155] text-[#06B6D4] border border-[#06B6D4]/40 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                  className="h-9 px-3.5 rounded-lg bg-muted hover:bg-card text-primary border border-primary/40 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs"
                 >
                   <Play className="w-3.5 h-3.5" />
                   <span>Bắt Đầu Đo (5s)</span>
@@ -328,7 +330,7 @@ function CalibrationPageDemo() {
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="h-9 px-3.5 rounded-lg bg-[#0B0F19] hover:bg-[#1E293B] text-[#9CA3AF] hover:text-[#F9FAFB] border border-[#1F2937] font-medium text-xs flex items-center justify-center gap-1.5 transition-colors"
+                  className="h-9 px-3.5 rounded-lg bg-muted hover:bg-card text-muted-foreground hover:text-foreground border border-border font-medium text-xs flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Đo Lại</span>
@@ -339,7 +341,7 @@ function CalibrationPageDemo() {
               <button
                 type="button"
                 onClick={handleApplyAndReturn}
-                className="w-full h-10 px-4 rounded-lg bg-[#06B6D4] hover:bg-[#06B6D4]/90 text-[#0B0F19] font-bold text-sm flex items-center justify-center gap-2 transition-all shadow-xs"
+                className="w-full h-10 px-4 rounded-lg bg-primary hover:bg-primary-hover text-primary-foreground font-bold text-sm flex items-center justify-center gap-2 transition-all shadow-xs active:scale-[0.99]"
               >
                 <Save className="w-4 h-4" />
                 <span>Lưu &amp; Quay Lại Giám Sát (/monitor)</span>

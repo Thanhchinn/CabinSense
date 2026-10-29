@@ -1,0 +1,6 @@
+# Dev / CI tools (human-edited). Locked with hashes into requirements-dev.txt, constrained by the runtime lock:
+#   python -m uv pip compile requirements-dev.in -c requirements.txt --universal --python-version 3.12 --generate-hashes -o requirements-dev.txt
+# Install: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+ruff
+pytest
+pip-audit

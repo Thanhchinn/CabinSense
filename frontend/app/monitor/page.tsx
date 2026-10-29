@@ -18,10 +18,18 @@ import {
   Upload,
   Settings,
   X,
+  Activity,
+  CheckCircle2,
 } from 'lucide-react';
 import CabinHudCanvas from '@/components/CabinHudCanvas';
 import { useCabinGuard } from '@/lib/cabinguard-context';
-import { apiClient, BACKEND_BASE, BACKEND_WS_BASE } from '@/lib/api-client';
+import {
+  apiClient,
+  BACKEND_BASE,
+  BACKEND_WS_BASE,
+  CalibrationWsMessageSchema,
+  LiveTelemetrySchema,
+} from '@/lib/api-client';
 import { DEMO_MODE } from '@/lib/demo-mode';
 import {
   getBackendTelemetryProfile,
@@ -111,6 +119,7 @@ export default function LiveMonitorPage() {
   const [mirrorMode, setMirrorMode] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
   const [liveTelemetry, setLiveTelemetry] = useState<LiveTelemetryPayload | null>(null);
+  const [calibrationRequested, setCalibrationRequested] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   // Off-DOM <img> that receives JPEG frames from the backend; the HUD canvas draws it every frame
@@ -167,7 +176,23 @@ export default function LiveMonitorPage() {
         ws.onmessage = (event) => {
           if (!isMounted) return;
           try {
-            const data: LiveTelemetryPayload = JSON.parse(event.data);
+            const message: unknown = JSON.parse(event.data);
+            const calibrationResult = CalibrationWsMessageSchema.safeParse(message);
+            if (calibrationResult.success) {
+              const result = calibrationResult.data;
+              setCalibrationRequested(false);
+              setSnapshotToast(
+                result.status === 'ok'
+                  ? `Đã hiệu chuẩn "${result.profileName}": ngưỡng mắt ${result.earThreshold.toFixed(3)}, ` +
+                      `góc gốc yaw ${result.yawZero.toFixed(1)}° / pitch ${result.pitchZero.toFixed(1)}°`
+                  : `Hiệu chuẩn không thành công: ${result.reason}`
+              );
+              setTimeout(() => setSnapshotToast(null), 6000);
+              return;
+            }
+            const telemetryResult = LiveTelemetrySchema.safeParse(message);
+            if (!telemetryResult.success) return; // malformed frame
+            const data = telemetryResult.data;
             if (!data.dms && !data.perf) return; // e.g. pong messages
             const { frame, ...telemetry } = data;
             if (frame && frameImgRef.current) {
@@ -183,6 +208,8 @@ export default function LiveMonitorPage() {
           if (isMounted) {
             wsRef.current = null;
             setWsConnected(false);
+            // A calibration in flight dies with the connection: let the user retry
+            setCalibrationRequested(false);
             reconnectTimeout = setTimeout(() => void initWebSocket(), 3000);
           }
         };
@@ -412,6 +439,23 @@ export default function LiveMonitorPage() {
   })();
 
   const hasLiveTelemetry = wsConnected && liveTelemetry !== null;
+  const calibrationProgress = hasLiveTelemetry ? liveTelemetry?.calibration ?? null : null;
+  const canCalibrate =
+    hasLiveTelemetry &&
+    liveTelemetry?.cameraOk !== false &&
+    !calibrationProgress &&
+    !calibrationRequested;
+  const perclosWarmingUp = hasLiveTelemetry && liveTelemetry?.dms?.perclosReady === false;
+
+  const handleStartCalibration = () => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    setCalibrationRequested(true);
+    ws.send(JSON.stringify({ action: 'calibrate', profile_name: calibrationProfile.driverName }));
+  };
+  const liveDriverOcc = liveTelemetry?.oms?.persons17kpts?.find((p) => p.role === 'driver');
+  const livePassengerOcc = liveTelemetry?.oms?.persons17kpts?.find((p) => p.role === 'passenger');
+
   const currentMetrics =
     wsConnected && liveTelemetry?.dms
       ? {
@@ -426,9 +470,16 @@ export default function LiveMonitorPage() {
           yawnDuration: liveTelemetry.dms.mar > 0.6 ? 1.4 : 0,
           distractedDuration: Math.abs(liveTelemetry.dms.headPose.yaw) > 30 ? 1.8 : 0,
           phoneDetected:
-            (liveTelemetry.oms?.phonesBbox && liveTelemetry.oms.phonesBbox.length > 0) || false,
+            (liveTelemetry.oms?.phonesBbox && liveTelemetry.oms.phonesBbox.length > 0) ||
+            Boolean(liveDriverOcc?.phoneDetected) ||
+            false,
           faceDetected: liveTelemetry.dms.faceDetected,
-          passengerSeatbeltOk: true,
+          passengerSeatbeltOk:
+            livePassengerOcc?.seatbeltOk !== undefined && livePassengerOcc?.seatbeltOk !== null
+              ? livePassengerOcc.seatbeltOk
+              : liveDriverOcc?.seatbeltOk !== undefined && liveDriverOcc?.seatbeltOk !== null
+              ? liveDriverOcc.seatbeltOk
+              : true,
           gazeLabel:
             liveTelemetry.dms.headPose.gazeStatus ||
             (liveTelemetry.dms.faceDetected ? 'Đang nhìn đường' : 'Mất dấu mặt'),
@@ -603,29 +654,29 @@ export default function LiveMonitorPage() {
   };
 
   return (
-    <main className="flex-1 bg-[#0B0F19] flex flex-col">
+    <main className="flex-1 bg-background flex flex-col text-foreground selection:bg-primary/20 selection:text-primary">
       {/* Hidden video element for optional physical webcam stream */}
       <video ref={videoRef} className="hidden" playsInline muted />
 
-      {/* Top Technical Control Bar (Linear / Automotive Cockpit Craft) */}
+      {/* Top Technical Cockpit Control Bar (Linear / Automotive Precision Craft) */}
       <section
         aria-label="Thanh Điều Khiển Buồng Lái"
-        className="bg-[#111827]/90 backdrop-blur-md border-b border-[#1F2937] px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-xs"
+        className="bg-card/85 backdrop-blur-md border-b border-border px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20 shadow-xs"
       >
-        {/* Left Group: 1 Primary CTA + Camera Device Selector */}
+        {/* Left Group: Primary Action + Camera Device Selector + Fast Tools */}
         <div className="flex items-center gap-2.5">
           <button
             type="button"
             onClick={handleToggleCamera}
             className={`h-9 px-4 rounded-lg font-semibold text-xs flex items-center gap-2 transition-all shadow-xs ${
               cameraState === 'running'
-                ? 'bg-rose-500 hover:bg-rose-600 text-white'
-                : 'bg-emerald-500 hover:bg-emerald-600 text-[#0B0F19] font-bold'
+                ? 'bg-danger-bg hover:bg-danger/20 text-rose-300 border border-danger/40'
+                : 'bg-primary hover:bg-primary-hover text-primary-foreground font-bold active:scale-[0.98]'
             }`}
           >
             {cameraState === 'running' ? (
               <>
-                <CameraOff className="w-4 h-4" />
+                <CameraOff className="w-4 h-4 text-rose-400" />
                 <span>Dừng Giám Sát</span>
               </>
             ) : (
@@ -643,61 +694,81 @@ export default function LiveMonitorPage() {
             id="camera-select"
             value={cameraDevice}
             onChange={(e) => setCameraDevice(e.target.value)}
-            className="h-9 px-3 rounded-lg bg-[#0B0F19] border border-[#334155] focus:border-[#06B6D4] text-xs font-mono text-[#F9FAFB] outline-none"
+            className="h-9 px-3 rounded-lg bg-muted border border-border hover:border-border/80 focus:border-primary text-xs font-mono text-foreground outline-none transition-colors cursor-pointer"
           >
             <option value="USB IR Cabin Cam #0">CAM #0 (1280x720 IR)</option>
             <option value="USB FHD Webcam #1">CAM #1 (RGB 1080p)</option>
             <option value="CSI Fisheye Cabin #2">CAM #2 (Wide 160°)</option>
           </select>
 
-          <Link
-            href="/calibration"
-            className="h-9 px-3 rounded-lg bg-[#1E293B] hover:bg-[#334155] text-[#F9FAFB] border border-[#334155] text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <Sliders className="w-3.5 h-3.5 text-[#06B6D4]" />
-            <span>Hiệu Chuẩn</span>
-          </Link>
+          {DEMO_MODE ? (
+            <Link
+              href="/calibration"
+              className="h-9 px-3 rounded-lg bg-muted hover:bg-card text-muted-foreground hover:text-foreground border border-border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Sliders className="w-3.5 h-3.5 text-primary" />
+              <span>Hiệu Chuẩn</span>
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={handleStartCalibration}
+              disabled={!canCalibrate}
+              title="Nhìn thẳng về phía trước trong 5 giây để đo độ mở mắt và góc đặt camera"
+              className="h-9 px-3 rounded-lg bg-muted hover:bg-card text-muted-foreground hover:text-foreground border border-border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Sliders className="w-3.5 h-3.5 text-primary" />
+              <span className="tabular-nums">
+                {calibrationProgress
+                  ? `Nhìn thẳng… ${calibrationProgress.remainingSec.toFixed(1)}s`
+                  : calibrationRequested
+                  ? 'Đang bắt đầu…'
+                  : 'Hiệu Chuẩn (5s)'}
+              </span>
+            </button>
+          )}
 
           <Link
             href="/settings"
             title="Cấu hình ngưỡng cảnh báo"
-            className="h-9 w-9 rounded-lg bg-[#1E293B] hover:bg-[#334155] text-[#9CA3AF] hover:text-[#F9FAFB] border border-[#334155] flex items-center justify-center transition-colors"
+            aria-label="Cấu hình ngưỡng cảnh báo"
+            className="h-9 w-9 rounded-lg bg-muted hover:bg-card text-muted-foreground hover:text-foreground border border-border flex items-center justify-center transition-colors"
           >
             <Settings className="w-4 h-4" />
           </Link>
         </div>
 
-        {/* Center Group: Edge AI Inference Engine Segmented Toggle (DEMO only: other engines are simulated) */}
+        {/* Center Group: Edge AI Inference Engine Segmented Toggle (DEMO only) */}
         {DEMO_MODE && (
-        <div
-          role="group"
-          aria-label="Chọn Backend suy luận"
-          className="flex items-center p-1 rounded-lg bg-[#0B0F19] border border-[#1F2937]"
-        >
-          {(['PyTorch FP32', 'ONNX Runtime', 'TensorRT FP16'] as BackendEngine[]).map((engine) => {
-            const active = activeBackend === engine;
-            return (
-              <button
-                key={engine}
-                type="button"
-                onClick={() => handleSelectBackend(engine)}
-                className={`h-7 px-3 rounded-md text-xs font-mono transition-all whitespace-nowrap ${
-                  active
-                    ? 'bg-[#1E293B] text-[#06B6D4] shadow-xs font-semibold'
-                    : 'text-[#9CA3AF] hover:text-[#F9FAFB]'
-                }`}
-              >
-                {engine}
-              </button>
-            );
-          })}
-        </div>
+          <div
+            role="group"
+            aria-label="Chọn Backend suy luận"
+            className="flex items-center p-0.5 rounded-lg bg-muted border border-border"
+          >
+            {(['PyTorch FP32', 'ONNX Runtime', 'TensorRT FP16'] as BackendEngine[]).map((engine) => {
+              const active = activeBackend === engine;
+              return (
+                <button
+                  key={engine}
+                  type="button"
+                  onClick={() => handleSelectBackend(engine)}
+                  className={`h-7 px-3 rounded-md text-xs font-mono transition-all whitespace-nowrap ${
+                    active
+                      ? 'bg-card text-primary shadow-xs font-semibold border border-border/80'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {engine}
+                </button>
+              );
+            })}
+          </div>
         )}
 
         {/* Right Group: Telemetry Pill & Canvas Overlays */}
         <div className="flex items-center gap-3">
-          <div className="hidden xl:flex items-center gap-3 text-xs text-[#9CA3AF]">
-            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+          <div className="hidden xl:flex items-center gap-3 text-xs text-muted-foreground">
+            <label className="flex items-center gap-1.5 cursor-pointer select-none hover:text-foreground transition-colors">
               <input
                 type="checkbox"
                 checked={show50Face}
@@ -705,11 +776,11 @@ export default function LiveMonitorPage() {
                   setShow50Face(e.target.checked);
                   updateSettings({ ...settings, show50FaceLandmarks: e.target.checked });
                 }}
-                className="accent-[#06B6D4] rounded"
+                className="accent-primary rounded"
               />
               <span>50 Điểm Mặt</span>
             </label>
-            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+            <label className="flex items-center gap-1.5 cursor-pointer select-none hover:text-foreground transition-colors">
               <input
                 type="checkbox"
                 checked={show17Oms}
@@ -717,11 +788,11 @@ export default function LiveMonitorPage() {
                   setShow17Oms(e.target.checked);
                   updateSettings({ ...settings, show17OmsKeypoints: e.target.checked });
                 }}
-                className="accent-[#06B6D4] rounded"
+                className="accent-primary rounded"
               />
               <span>17 Khớp OMS</span>
             </label>
-            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+            <label className="flex items-center gap-1.5 cursor-pointer select-none hover:text-foreground transition-colors">
               <input
                 type="checkbox"
                 checked={show3DAxes}
@@ -729,7 +800,7 @@ export default function LiveMonitorPage() {
                   setShow3DAxes(e.target.checked);
                   updateSettings({ ...settings, show3DHeadAxes: e.target.checked });
                 }}
-                className="accent-[#06B6D4] rounded"
+                className="accent-primary rounded"
               />
               <span>Trục Góc Đầu</span>
             </label>
@@ -737,23 +808,20 @@ export default function LiveMonitorPage() {
 
           <div
             data-testid="live-fps-badge"
-            className="px-3 py-1.5 rounded-lg bg-[#0B0F19] border border-[#1F2937] font-mono tabular-nums text-xs flex items-center gap-2 whitespace-nowrap"
+            className="px-3 py-1.5 rounded-lg bg-muted border border-border font-mono tabular-nums text-xs flex items-center gap-2 whitespace-nowrap"
           >
-            <span className="text-emerald-400 font-bold">
-              {cameraState === 'running'
-                ? `${liveFps.toFixed(1)} FPS`
-                : '-- FPS'}
+            <span className="flex items-center gap-1.5 text-safe font-semibold">
+              <span className={`w-1.5 h-1.5 rounded-full ${cameraState === 'running' ? 'bg-safe animate-pulse' : 'bg-muted-foreground'}`} />
+              {cameraState === 'running' ? `${liveFps.toFixed(1)} FPS` : '-- FPS'}
             </span>
-            <span className="text-[#334155]">/</span>
-            <span className="text-[#F9FAFB]">
-              {cameraState === 'running'
-                ? `${liveTotalMs.toFixed(1)}ms`
-                : '-- ms'}
+            <span className="text-border">|</span>
+            <span className="text-foreground">
+              {cameraState === 'running' ? `${liveTotalMs.toFixed(1)}ms` : '-- ms'}
             </span>
             {DEMO_MODE && (
               <>
-                <span className="text-[#334155]">/</span>
-                <span className="text-[#9CA3AF]">
+                <span className="text-border">|</span>
+                <span className="text-muted-foreground">
                   GPU {cameraState === 'running' ? `${backendProfile.gpuUtil}%` : '0%'}
                 </span>
               </>
@@ -765,66 +833,73 @@ export default function LiveMonitorPage() {
       {/* Scenario Simulator Strip (Sleek Segmented Pills with Dot Status) */}
       <section
         aria-label="Kịch bản buồng lái"
-        className="bg-[#0B0F19] border-b border-[#1F2937] px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2"
+        className="bg-background border-b border-border/70 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
       >
         {DEMO_MODE ? (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-mono uppercase tracking-wider text-[#9CA3AF] mr-1">
-            Kịch bản mẫu:
-          </span>
-          {SCENARIO_PRESETS.map((preset) => {
-            const active = scenario === preset.id && cameraState === 'running';
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => {
-                  if (cameraState !== 'running') setCameraState('running');
-                  handleSelectScenario(preset.id);
-                }}
-                title={preset.desc}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all flex items-center gap-1.5 ${
-                  active
-                    ? preset.id === 'drowsy' || preset.id === 'phone'
-                      ? 'bg-rose-500/15 text-rose-400 ring-1 ring-rose-500/30'
-                      : preset.id === 'normal'
-                      ? 'bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30'
-                      : 'bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30'
-                    : 'bg-[#111827] text-[#9CA3AF] hover:text-[#F9FAFB] hover:bg-[#1E293B]'
-                }`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-muted-foreground mr-1">
+              Kịch bản mẫu:
+            </span>
+            {SCENARIO_PRESETS.map((preset) => {
+              const active = scenario === preset.id && cameraState === 'running';
+              const isDanger = preset.id === 'drowsy' || preset.id === 'phone';
+              const isNormal = preset.id === 'normal';
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    if (cameraState !== 'running') setCameraState('running');
+                    handleSelectScenario(preset.id);
+                  }}
+                  title={preset.desc}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all flex items-center gap-1.5 ${
                     active
-                      ? preset.id === 'drowsy' || preset.id === 'phone'
-                        ? 'bg-rose-500 animate-pulse'
-                        : preset.id === 'normal'
-                        ? 'bg-emerald-500'
-                        : 'bg-amber-500'
-                      : 'bg-[#475569]'
+                      ? isDanger
+                        ? 'bg-danger-bg text-rose-300 border border-danger/40 font-semibold'
+                        : isNormal
+                        ? 'bg-safe-bg text-emerald-300 border border-safe/40 font-semibold'
+                        : 'bg-warning-bg text-amber-300 border border-warning/40 font-semibold'
+                      : 'bg-muted/70 hover:bg-muted text-muted-foreground hover:text-foreground border border-border-subtle'
                   }`}
-                />
-                <span>{preset.label}</span>
-              </button>
-            );
-          })}
-        </div>
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      active
+                        ? isDanger
+                          ? 'bg-danger animate-pulse'
+                          : isNormal
+                          ? 'bg-safe'
+                          : 'bg-warning'
+                        : 'bg-muted-foreground/60'
+                    }`}
+                  />
+                  <span>{preset.label}</span>
+                </button>
+              );
+            })}
+          </div>
         ) : (
-          <span className="text-[11px] font-mono text-[#9CA3AF]">
-            Nguồn: {useRealWebcam ? 'Webcam trình duyệt' : 'Camera máy chủ AI'}
+          <span className="text-[11px] font-mono text-muted-foreground flex items-center gap-1.5">
+            <Activity className="w-3.5 h-3.5 text-primary" />
+            <span>Nguồn hình ảnh: {useRealWebcam ? 'Webcam trình duyệt' : 'Camera máy chủ AI'}</span>
           </span>
         )}
 
         <div className="flex items-center gap-2">
           {/* AI Backend WebSocket Status */}
           <div
-            className={`px-2.5 py-1 rounded-md text-[11px] font-mono flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-2.5 py-1 rounded-md text-[11px] font-mono flex items-center gap-1.5 whitespace-nowrap border ${
               wsConnected
-                ? 'bg-emerald-500/10 text-emerald-400 ring-1 ring-emerald-500/20'
-                : 'bg-[#111827] text-[#9CA3AF]'
+                ? 'bg-safe-bg text-emerald-300 border-safe/40'
+                : 'bg-muted text-muted-foreground border-border'
             }`}
           >
-            <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-[#64748B]'}`} />
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                wsConnected ? 'bg-safe animate-pulse' : 'bg-muted-foreground/50'
+              }`}
+            />
             <span>{wsConnected ? 'Backend Live 30Hz' : DEMO_MODE ? 'Mô phỏng' : 'Chưa kết nối'}</span>
           </div>
 
@@ -833,8 +908,8 @@ export default function LiveMonitorPage() {
             onClick={() => setMirrorMode((v) => !v)}
             className={`px-2.5 py-1 rounded-md text-[11px] font-mono border whitespace-nowrap transition-colors ${
               mirrorMode
-                ? 'bg-[#06B6D4]/15 border-[#06B6D4]/40 text-[#06B6D4]'
-                : 'bg-[#111827] border-[#1F2937] text-[#9CA3AF] hover:text-[#F9FAFB]'
+                ? 'bg-primary/10 border-primary/40 text-primary'
+                : 'bg-muted border-border text-muted-foreground hover:text-foreground'
             }`}
             title="Lật gương camera như nhìn vào gương chiếu hậu"
           >
@@ -844,7 +919,7 @@ export default function LiveMonitorPage() {
           <button
             type="button"
             onClick={handleRequestRealWebcam}
-            className="px-2.5 py-1 rounded-md bg-[#1E293B] hover:bg-[#334155] text-[11px] font-mono text-[#06B6D4] border border-[#06B6D4]/30 whitespace-nowrap"
+            className="px-2.5 py-1 rounded-md bg-muted hover:bg-card text-[11px] font-mono text-primary border border-border hover:border-primary/40 whitespace-nowrap transition-colors"
           >
             {useRealWebcam ? 'Tắt Webcam' : 'Webcam trình duyệt'}
           </button>
@@ -854,29 +929,29 @@ export default function LiveMonitorPage() {
       {/* Main Content Split: 65% Left (Video & HUD) - 35% Right (Telemetry Gauges, OMS Seat Map, Live Event Log) */}
       <div className="max-w-[1440px] w-full mx-auto px-4 lg:px-6 py-4 grid grid-cols-1 lg:grid-cols-12 gap-5 flex-1">
         {/* Left Main Area (8/12 ~ 66%) */}
-        <div className="lg:col-span-8 flex flex-col space-y-3">
-          {/* Dynamic Alert Banner (44px height) */}
+        <div className="lg:col-span-8 flex flex-col space-y-3.5">
+          {/* Dynamic Alert Banner (Virtual Cockpit Status Bar) */}
           <div
             data-testid="dynamic-alert-banner"
-            className={`min-h-[44px] px-4 py-2 rounded-[8px] border flex items-center justify-between gap-3 transition-colors ${
+            className={`min-h-[44px] px-4 py-2.5 rounded-xl border flex items-center justify-between gap-3 transition-colors backdrop-blur-md shadow-xs ${
               cameraState !== 'running'
-                ? 'bg-[#111827] border-[#1F2937] text-[#9CA3AF]'
+                ? 'bg-card border-border text-muted-foreground'
                 : alertEvaluation.severity === 'DANGER'
-                ? 'bg-[#EF4444] border-[#EF4444] text-[#F9FAFB] animate-pulse'
+                ? 'bg-danger-bg border-danger/60 text-rose-300 animate-pulse'
                 : alertEvaluation.severity === 'WARN'
-                ? 'bg-[#F59E0B]/20 border-[#F59E0B] text-[#F59E0B]'
-                : 'bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]'
+                ? 'bg-warning-bg border-warning/50 text-amber-300'
+                : 'bg-safe-bg border-safe/40 text-emerald-300'
             }`}
           >
             <div className="flex items-center gap-2.5 font-semibold text-xs sm:text-sm">
               {cameraState !== 'running' ? (
-                <CameraOff className="w-4 h-4 shrink-0" />
+                <CameraOff className="w-4 h-4 shrink-0 text-muted-foreground" />
               ) : alertEvaluation.severity === 'DANGER' ? (
-                <Siren className="w-5 h-5 shrink-0" />
+                <Siren className="w-5 h-5 shrink-0 text-rose-400" />
               ) : alertEvaluation.severity === 'WARN' ? (
-                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
               ) : (
-                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
               )}
               <span>
                 {cameraState === 'idle'
@@ -891,86 +966,91 @@ export default function LiveMonitorPage() {
               </span>
             </div>
 
-            <div className="hidden sm:flex items-center gap-2 text-xs font-mono shrink-0">
+            <div className="hidden sm:flex items-center gap-2 text-xs font-mono shrink-0 text-muted-foreground">
               <span>Ngưỡng EAR: {settings.earThreshold.toFixed(2)}</span>
             </div>
           </div>
 
-          {/* 16:9 Video & Canvas Viewport with all 7 UI States */}
-          <div className="relative">
+          {/* 16:9 Video & Canvas Viewport with Clean Surface Layering */}
+          <div className="relative rounded-xl border border-border bg-card overflow-hidden shadow-xs">
             {cameraState === 'idle' ? (
-              <div className="aspect-video w-full bg-[#111827] rounded-[8px] border-2 border-[#1F2937] flex flex-col items-center justify-center p-6 text-center space-y-4">
-                <div className="w-14 h-14 rounded-full bg-[#1E293B] border border-[#334155] flex items-center justify-center text-[#9CA3AF]">
+              <div className="aspect-video w-full flex flex-col items-center justify-center p-6 text-center space-y-4 bg-muted/40">
+                <div className="w-14 h-14 rounded-full bg-muted border border-border flex items-center justify-center text-muted-foreground">
                   <Camera className="w-7 h-7" />
                 </div>
-                <div className="space-y-1 max-w-md">
-                  <p className="text-base font-semibold text-[#F9FAFB]">
+                <div className="space-y-1.5 max-w-md">
+                  <p className="text-base font-semibold text-foreground">
                     Nhấn [Bật Camera] để bắt đầu giám sát khoang lái thời gian thực
                   </p>
-                  <p className="text-xs text-[#9CA3AF]">
+                  <p className="text-xs text-muted-foreground leading-relaxed">
                     Hệ thống sẽ kích hoạt luồng {cameraDevice} với engine {activeBackend}.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleToggleCamera}
-                  className="h-9 px-4 rounded-[6px] bg-[#10B981] hover:bg-[#10B981]/90 text-[#0B0F19] font-semibold text-xs flex items-center gap-2"
+                  className="h-9 px-5 rounded-lg bg-primary hover:bg-primary-hover text-primary-foreground font-semibold text-xs flex items-center gap-2 shadow-xs transition-transform active:scale-[0.98]"
                 >
                   <Camera className="w-4 h-4" />
                   <span>Bật Camera Ngay</span>
                 </button>
               </div>
             ) : cameraState === 'warmup' ? (
-              <div className="aspect-video w-full bg-[#111827] rounded-[8px] border-2 border-[#06B6D4] flex flex-col items-center justify-center p-6 text-center space-y-4">
-                <Loader2 className="w-9 h-9 text-[#06B6D4] animate-spin" />
-                <div className="space-y-2 max-w-md">
-                  <p className="text-sm font-semibold text-[#F9FAFB]">
-                    {DEMO_MODE ? `Đang nạp trọng số ${activeBackend} & cấp phát CUDA buffer...` : 'Đang kết nối máy chủ AI...'}
+              <div className="aspect-video w-full flex flex-col items-center justify-center p-6 text-center space-y-4 bg-muted/40">
+                <Loader2 className="w-9 h-9 text-primary animate-spin" />
+                <div className="space-y-2.5 max-w-md">
+                  <p className="text-sm font-semibold text-foreground">
+                    {DEMO_MODE
+                      ? `Đang nạp trọng số ${activeBackend} & cấp phát CUDA buffer...`
+                      : 'Đang kết nối máy chủ AI...'}
                   </p>
-                  <div className="w-64 h-2 bg-[#1E293B] rounded-full overflow-hidden mx-auto">
-                    <div className="h-full bg-[#06B6D4] w-4/5 animate-pulse" />
+                  <div className="w-64 h-1.5 bg-muted rounded-full overflow-hidden mx-auto border border-border">
+                    <div className="h-full bg-primary w-4/5 animate-pulse" />
                   </div>
                 </div>
               </div>
             ) : cameraState === 'permission_denied' ? (
-              <div className="aspect-video w-full bg-[#111827] rounded-[8px] border-2 border-[#F59E0B] flex flex-col items-center justify-center p-6 text-center space-y-4">
-                <div className="w-12 h-12 rounded-full bg-[#F59E0B]/15 border border-[#F59E0B] flex items-center justify-center text-[#F59E0B]">
+              <div className="aspect-video w-full flex flex-col items-center justify-center p-6 text-center space-y-4 bg-muted/40">
+                <div className="w-12 h-12 rounded-full bg-warning-bg border border-warning/40 flex items-center justify-center text-amber-400">
                   <Lock className="w-6 h-6" />
                 </div>
                 <div className="space-y-1.5 max-w-lg">
-                  <p className="text-base font-semibold text-[#F9FAFB]">
+                  <p className="text-base font-semibold text-foreground">
                     Trình duyệt đã chặn quyền truy cập Webcam
                   </p>
-                  <p className="text-xs text-[#9CA3AF]">
-                    Vui lòng bấm vào biểu tượng ổ khóa trên thanh địa chỉ URL → Cho phép Camera → Tải lại{DEMO_MODE ? ', hoặc chuyển sang chế độ Video mẫu có sẵn' : ''}.
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Vui lòng bấm vào biểu tượng ổ khóa trên thanh địa chỉ URL → Cho phép Camera → Tải lại
+                    {DEMO_MODE ? ', hoặc chuyển sang chế độ Video mẫu có sẵn' : ''}.
                   </p>
                 </div>
                 {DEMO_MODE && (
-                <div className="flex flex-wrap items-center justify-center gap-3">
-                  <Link
-                    href="/upload"
-                    className="h-9 px-4 rounded-[6px] bg-[#06B6D4] text-[#0B0F19] font-semibold text-xs flex items-center gap-1.5"
-                  >
-                    <Upload className="w-4 h-4" />
-                    <span>Chuyển sang Kiểm Thử Video Có Sẵn (/upload)</span>
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => setCameraState('running')}
-                    className="h-9 px-4 rounded-[6px] bg-[#1E293B] text-[#F9FAFB] border border-[#334155] text-xs font-medium"
-                  >
-                    Chạy Luồng Mô Phỏng IR Buồng Lái
-                  </button>
-                </div>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <Link
+                      href="/upload"
+                      className="h-9 px-4 rounded-lg bg-primary text-primary-foreground font-semibold text-xs flex items-center gap-1.5"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>Chuyển sang Video Có Sẵn (/upload)</span>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setCameraState('running')}
+                      className="h-9 px-4 rounded-lg bg-muted hover:bg-card text-foreground border border-border text-xs font-medium"
+                    >
+                      Chạy Luồng Mô Phỏng IR Buồng Lái
+                    </button>
+                  </div>
                 )}
               </div>
             ) : !DEMO_MODE && !hasLiveTelemetry && !useRealWebcam ? (
-              <div className="aspect-video w-full bg-[#111827] rounded-[8px] border-2 border-[#1F2937] flex flex-col items-center justify-center p-6 text-center space-y-3">
-                <Loader2 className="w-8 h-8 text-[#06B6D4] animate-spin" />
-                <p className="text-sm font-semibold text-[#F9FAFB]">
+              <div className="aspect-video w-full flex flex-col items-center justify-center p-6 text-center space-y-3 bg-muted/40">
+                <Loader2 className="w-8 h-8 text-primary animate-spin" />
+                <p className="text-sm font-semibold text-foreground">
                   {wsConnected ? 'Đang chờ hình ảnh từ máy chủ AI...' : 'Đang kết nối máy chủ AI...'}
                 </p>
-                <p className="text-xs text-[#9CA3AF]">Chưa có dữ liệu thật thì hệ thống chưa giám sát tài xế.</p>
+                <p className="text-xs text-muted-foreground">
+                  Chưa có dữ liệu thật thì hệ thống chưa giám sát tài xế.
+                </p>
               </div>
             ) : (
               <div className="relative">
@@ -1000,26 +1080,26 @@ export default function LiveMonitorPage() {
                   mirrorMode={mirrorMode}
                 />
 
-                {/* Bottom-Right HUD Corner Action Buttons (Snapshot & Audio Toggle) */}
-                <div className="absolute bottom-3 right-3 flex items-center gap-2">
+                {/* Bottom-Right HUD Corner Action Buttons (Floating Glass Toolbar) */}
+                <div className="absolute bottom-3 right-3 flex items-center gap-2 backdrop-blur-md bg-card/80 border border-border/80 rounded-lg p-1 shadow-lg">
                   {DEMO_MODE && (
-                  <button
-                    type="button"
-                    onClick={handleTakeSnapshot}
-                    className="h-8 px-2.5 rounded-[4px] bg-[#0B0F19]/90 hover:bg-[#1E293B] text-[#F9FAFB] border border-[#1F2937] text-xs font-mono flex items-center gap-1.5 transition-colors"
-                  >
-                    <Aperture className="w-3.5 h-3.5 text-[#06B6D4]" />
-                    <span>Snapshot</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleTakeSnapshot}
+                      className="h-8 px-2.5 rounded-md hover:bg-muted text-foreground border border-border text-xs font-mono flex items-center gap-1.5 transition-colors"
+                    >
+                      <Aperture className="w-3.5 h-3.5 text-primary" />
+                      <span>Snapshot</span>
+                    </button>
                   )}
                   <button
                     type="button"
                     aria-label={audioEnabled ? 'Tắt loa cảnh báo' : 'Bật loa cảnh báo'}
                     onClick={() => setAudioEnabled((v) => !v)}
-                    className={`h-8 px-2.5 rounded-[4px] border text-xs font-mono flex items-center gap-1.5 transition-colors ${
+                    className={`h-8 px-2.5 rounded-md border text-xs font-mono flex items-center gap-1.5 transition-colors ${
                       audioEnabled
-                        ? 'bg-[#0B0F19]/90 border-[#10B981]/50 text-[#10B981]'
-                        : 'bg-[#0B0F19]/90 border-[#1F2937] text-[#64748B]'
+                        ? 'bg-safe-bg border-safe/40 text-emerald-300'
+                        : 'bg-muted border-border text-muted-foreground'
                     }`}
                   >
                     {audioEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
@@ -1030,47 +1110,47 @@ export default function LiveMonitorPage() {
             )}
 
             {snapshotToast && (
-              <div className="mt-2 px-3 py-2 rounded bg-[#1E293B] border border-[#06B6D4] text-xs font-mono text-[#06B6D4] flex items-center justify-between">
+              <div className="p-3 bg-card border-t border-primary/50 text-xs font-mono text-primary flex items-center justify-between">
                 <span>{snapshotToast}</span>
               </div>
             )}
           </div>
 
-          {/* Mobile Layer Toggles & Quick Links */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#111827] border border-[#1F2937] rounded-[8px] px-4 py-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-4 text-[#9CA3AF]">
-              <span className="font-semibold text-[#F9FAFB]">Lớp phủ Canvas:</span>
-              <label className="flex items-center gap-1.5 cursor-pointer">
+          {/* Canvas Overlays & Quick Links Bar (Surface Layer 1) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-card border border-border rounded-xl px-4 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-4 text-muted-foreground">
+              <span className="font-semibold text-foreground">Lớp phủ Canvas:</span>
+              <label className="flex items-center gap-1.5 cursor-pointer hover:text-foreground transition-colors select-none">
                 <input
                   type="checkbox"
                   checked={show50Face}
                   onChange={(e) => setShow50Face(e.target.checked)}
-                  className="accent-[#06B6D4]"
+                  className="accent-primary"
                 />
                 <span>50 Điểm Mặt (EAR/MAR)</span>
               </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
+              <label className="flex items-center gap-1.5 cursor-pointer hover:text-foreground transition-colors select-none">
                 <input
                   type="checkbox"
                   checked={show17Oms}
                   onChange={(e) => setShow17Oms(e.target.checked)}
-                  className="accent-[#06B6D4]"
+                  className="accent-primary"
                 />
                 <span>17 Khớp Xương COCO</span>
               </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
+              <label className="flex items-center gap-1.5 cursor-pointer hover:text-foreground transition-colors select-none">
                 <input
                   type="checkbox"
                   checked={show3DAxes}
                   onChange={(e) => setShow3DAxes(e.target.checked)}
-                  className="accent-[#06B6D4]"
+                  className="accent-primary"
                 />
                 <span>Trục Góc Đầu 3D</span>
               </label>
             </div>
 
             {DEMO_MODE && (
-              <Link href="/upload" className="text-[#06B6D4] hover:underline font-mono">
+              <Link href="/upload" className="text-primary hover:underline font-mono">
                 Chuyển sang Video mẫu (/upload) →
               </Link>
             )}
@@ -1082,32 +1162,37 @@ export default function LiveMonitorPage() {
           {/* Block 1: 2x2 Biometric Telemetry Gauges (Surface Layer 1: Clean 1px border, shadow-xs) */}
           <div className="grid grid-cols-2 gap-3">
             {/* Gauge 1: EAR (Eye Aspect Ratio) */}
-            <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 flex flex-col justify-between space-y-2 shadow-xs">
+            <div className="bg-card border border-border rounded-xl p-3.5 flex flex-col justify-between space-y-2.5 shadow-xs">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#9CA3AF]">Chỉ số Mắt (EAR)</span>
-                <span className="text-[11px] font-mono text-[#64748B]">
+                <span className="text-xs font-medium text-muted-foreground">Chỉ số Mắt (EAR)</span>
+                <span className="text-[11px] font-mono text-muted-foreground/80">
                   Ngưỡng: {settings.earThreshold.toFixed(2)}
                 </span>
               </div>
 
               <div className="font-mono tabular-nums">
-                {cameraState !== 'running' ? (
-                  <span className="text-2xl font-bold text-[#64748B]">--</span>
-                ) : !currentMetrics.faceDetected ? (
-                  <span className="text-xs font-bold text-amber-400">N/A (Bị che)</span>
-                ) : (
-                  <span
-                    className={`text-[26px] leading-[32px] font-bold ${
-                      currentMetrics.ear < settings.earThreshold ? 'text-rose-400' : 'text-emerald-400'
-                    }`}
-                  >
-                    {currentMetrics.ear.toFixed(2)}
-                  </span>
-                )}
+                {(() => {
+                  if (cameraState !== 'running') {
+                    return <span className="text-2xl font-bold text-muted-foreground/60">--</span>;
+                  }
+                  if (!currentMetrics.faceDetected) {
+                    return <span className="text-xs font-bold text-warning">N/A (Bị che)</span>;
+                  }
+                  const isUnderThreshold = currentMetrics.ear < settings.earThreshold;
+                  return (
+                    <span
+                      className={`text-[28px] leading-[32px] font-bold ${
+                        isUnderThreshold ? 'text-rose-400' : 'text-emerald-400'
+                      }`}
+                    >
+                      {currentMetrics.ear.toFixed(2)}
+                    </span>
+                  );
+                })()}
               </div>
 
               {/* 10s Sparkline + Threshold Cut Line (Recessed Layer 2) */}
-              <div className="relative h-8 w-full bg-[#0B0F19] rounded-md px-1.5 py-1 flex items-end gap-1">
+              <div className="relative h-8 w-full bg-muted border border-border-subtle rounded-md px-1.5 py-1 flex items-end gap-1">
                 {/* Horizontal threshold dashed line */}
                 <div
                   className="absolute left-0 right-0 border-t border-dashed border-rose-500/60"
@@ -1120,8 +1205,8 @@ export default function LiveMonitorPage() {
                     <div
                       key={i}
                       style={{ height: `${pct}%` }}
-                      className={`flex-1 rounded-t-[2px] ${
-                        isLow ? 'bg-rose-500' : 'bg-emerald-500'
+                      className={`flex-1 rounded-t-[2px] transition-all ${
+                        isLow ? 'bg-danger' : 'bg-safe'
                       }`}
                     />
                   );
@@ -1130,20 +1215,24 @@ export default function LiveMonitorPage() {
             </div>
 
             {/* Gauge 2: PERCLOS (60s Rolling Window) */}
-            <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 flex flex-col justify-between space-y-2 shadow-xs">
+            <div className="bg-card border border-border rounded-xl p-3.5 flex flex-col justify-between space-y-2.5 shadow-xs">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#9CA3AF]">PERCLOS 60s</span>
-                <span className="text-[11px] font-mono text-[#64748B]">
+                <span className="text-xs font-medium text-muted-foreground">PERCLOS 60s</span>
+                <span className="text-[11px] font-mono text-muted-foreground/80">
                   Ngưỡng: {settings.perclosThreshold.toFixed(0)}%
                 </span>
               </div>
 
               <div className="flex items-baseline justify-between font-mono tabular-nums">
                 {cameraState !== 'running' ? (
-                  <span className="text-2xl font-bold text-[#64748B]">--</span>
+                  <span className="text-2xl font-bold text-muted-foreground/60">--</span>
+                ) : perclosWarmingUp ? (
+                  <span className="text-xs font-semibold text-muted-foreground tabular-nums">
+                    Đang thu thập {Math.floor(liveTelemetry?.dms?.perclosObservedSec ?? 0)}/30s
+                  </span>
                 ) : (
                   <span
-                    className={`text-[26px] leading-[32px] font-bold ${
+                    className={`text-[28px] leading-[32px] font-bold ${
                       currentMetrics.perclos > settings.perclosThreshold
                         ? 'text-rose-400'
                         : 'text-emerald-400'
@@ -1156,12 +1245,12 @@ export default function LiveMonitorPage() {
 
               {/* Progress Bar (Recessed Layer 2) */}
               <div className="space-y-1">
-                <div className="w-full h-2.5 bg-[#0B0F19] rounded-full overflow-hidden">
+                <div className="w-full h-2 bg-muted border border-border-subtle rounded-full overflow-hidden">
                   <div
                     className={`h-full transition-all ${
                       currentMetrics.perclos > settings.perclosThreshold
-                        ? 'bg-rose-500'
-                        : 'bg-emerald-500'
+                        ? 'bg-danger'
+                        : 'bg-safe'
                     }`}
                     style={{
                       width:
@@ -1171,8 +1260,10 @@ export default function LiveMonitorPage() {
                     }}
                   />
                 </div>
-                <div className="text-[11px] font-mono text-[#9CA3AF]">
-                  {currentMetrics.perclos > settings.perclosThreshold
+                <div className="text-[11px] font-mono text-muted-foreground">
+                  {perclosWarmingUp
+                    ? 'Chưa đánh giá: cần 30 giây dữ liệu'
+                    : currentMetrics.perclos > settings.perclosThreshold
                     ? 'Nguy cơ vi giấc ngủ'
                     : 'Tỉnh táo ổn định'}
                 </div>
@@ -1180,65 +1271,70 @@ export default function LiveMonitorPage() {
             </div>
 
             {/* Gauge 3: MAR (Mouth Aspect Ratio) */}
-            <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 flex flex-col justify-between space-y-2 shadow-xs">
+            <div className="bg-card border border-border rounded-xl p-3.5 flex flex-col justify-between space-y-2.5 shadow-xs">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#9CA3AF]">Mở Miệng (MAR)</span>
-                <span className="text-[11px] font-mono text-[#64748B]">
+                <span className="text-xs font-medium text-muted-foreground">Mở Miệng (MAR)</span>
+                <span className="text-[11px] font-mono text-muted-foreground/80">
                   Ngưỡng: {settings.marThreshold.toFixed(2)}
                 </span>
               </div>
 
               <div className="font-mono tabular-nums">
-                {cameraState !== 'running' ? (
-                  <span className="text-2xl font-bold text-[#64748B]">--</span>
-                ) : !currentMetrics.faceDetected ? (
-                  <span className="text-xs font-bold text-amber-400">N/A (Bị che)</span>
-                ) : (
-                  <span
-                    className={`text-[26px] leading-[32px] font-bold ${
-                      currentMetrics.mar > settings.marThreshold ? 'text-amber-400' : 'text-[#F9FAFB]'
-                    }`}
-                  >
-                    {currentMetrics.mar.toFixed(2)}
-                  </span>
-                )}
+                {(() => {
+                  if (cameraState !== 'running') {
+                    return <span className="text-2xl font-bold text-muted-foreground/60">--</span>;
+                  }
+                  if (!currentMetrics.faceDetected) {
+                    return <span className="text-xs font-bold text-warning">N/A (Bị che)</span>;
+                  }
+                  const isYawning = currentMetrics.mar > settings.marThreshold;
+                  return (
+                    <span
+                      className={`text-[28px] leading-[32px] font-bold ${
+                        isYawning ? 'text-amber-400' : 'text-foreground'
+                      }`}
+                    >
+                      {currentMetrics.mar.toFixed(2)}
+                    </span>
+                  );
+                })()}
               </div>
 
-              <div className="text-[11px] font-mono text-[#9CA3AF] flex items-center justify-between pt-1 border-t border-[#1F2937]">
+              <div className="text-[11px] font-mono text-muted-foreground flex items-center justify-between pt-1 border-t border-border">
                 <span>Ngáp (5 phút):</span>
-                <span className={yawnsLast5Min > 0 ? 'text-amber-400 font-semibold' : 'text-[#F9FAFB]'}>
+                <span className={yawnsLast5Min > 0 ? 'text-amber-400 font-semibold' : 'text-foreground'}>
                   {yawnsLast5Min} lần
                 </span>
               </div>
             </div>
 
             {/* Gauge 4: Head Pose 3D (Yaw / Pitch / Roll) */}
-            <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 flex flex-col justify-between space-y-2 shadow-xs">
+            <div className="bg-card border border-border rounded-xl p-3.5 flex flex-col justify-between space-y-2.5 shadow-xs">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#9CA3AF]">Góc Đầu 3D</span>
-                <span className="text-[11px] font-mono text-[#06B6D4]">Euler</span>
+                <span className="text-xs font-medium text-muted-foreground">Góc Đầu 3D</span>
+                <span className="text-[11px] font-mono text-primary">Euler</span>
               </div>
 
               <div className="grid grid-cols-3 gap-1 font-mono tabular-nums text-xs pt-0.5">
-                <div className="bg-[#0B0F19] p-1.5 rounded text-center">
-                  <div className="text-[10px] text-rose-400">YAW</div>
-                  <div className="font-bold text-[#F9FAFB]">
+                <div className="bg-muted border border-border-subtle p-1.5 rounded-md text-center">
+                  <div className="text-[10px] text-rose-400 font-semibold">YAW</div>
+                  <div className="font-bold text-foreground">
                     {cameraState === 'running'
                       ? `${currentMetrics.yaw > 0 ? '+' : ''}${currentMetrics.yaw.toFixed(1)}°`
                       : '--'}
                   </div>
                 </div>
-                <div className="bg-[#0B0F19] p-1.5 rounded text-center">
-                  <div className="text-[10px] text-emerald-400">PITCH</div>
-                  <div className="font-bold text-[#F9FAFB]">
+                <div className="bg-muted border border-border-subtle p-1.5 rounded-md text-center">
+                  <div className="text-[10px] text-emerald-400 font-semibold">PITCH</div>
+                  <div className="font-bold text-foreground">
                     {cameraState === 'running'
                       ? `${currentMetrics.pitch > 0 ? '+' : ''}${currentMetrics.pitch.toFixed(1)}°`
                       : '--'}
                   </div>
                 </div>
-                <div className="bg-[#0B0F19] p-1.5 rounded text-center">
-                  <div className="text-[10px] text-[#06B6D4]">ROLL</div>
-                  <div className="font-bold text-[#F9FAFB]">
+                <div className="bg-muted border border-border-subtle p-1.5 rounded-md text-center">
+                  <div className="text-[10px] text-primary font-semibold">ROLL</div>
+                  <div className="font-bold text-foreground">
                     {cameraState === 'running'
                       ? `${currentMetrics.roll > 0 ? '+' : ''}${currentMetrics.roll.toFixed(1)}°`
                       : '--'}
@@ -1246,92 +1342,154 @@ export default function LiveMonitorPage() {
                 </div>
               </div>
 
-              <div className="text-[11px] font-mono text-[#9CA3AF] truncate">
-                Hướng: <span className="text-[#F9FAFB]">{currentMetrics.gazeLabel}</span>
+              <div className="text-[11px] font-mono text-muted-foreground truncate">
+                Hướng: <span className="text-foreground">{currentMetrics.gazeLabel}</span>
               </div>
             </div>
           </div>
 
           {/* Block 2: OMS Cabin Occupancy & 2D Top-Down 5-Seat Map (Layer 1 Surface) */}
-          <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 space-y-3 shadow-xs">
+          <div className="bg-card border border-border rounded-xl p-4 space-y-3 shadow-xs">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Giám Sát Khoang Lái (OMS)
               </h2>
-              <span className="text-xs font-mono tabular-nums text-[#06B6D4] font-semibold">
+              <span className="text-xs font-mono tabular-nums text-primary font-semibold">
                 {DEMO_MODE
                   ? 'Có mặt: 2/5 ghế'
                   : `Phát hiện: ${hasLiveTelemetry ? liveTelemetry?.oms?.totalOccupants ?? 0 : '--'} người`}
               </span>
             </div>
 
-            {!DEMO_MODE ? (
-              <div className="bg-[#0B0F19] rounded-xl p-3 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-[#9CA3AF]">Dây an toàn</span>
-                  <span className="font-mono text-[#64748B]">Chưa hỗ trợ</span>
-                </div>
-                <p className="text-[11px] text-[#64748B]">
-                  Cần cảm biến khóa đai của xe (CAN/OBD) hoặc mô hình nhận diện đai riêng.
-                </p>
-              </div>
-            ) : (
-            /* 5-Seat Top-Down Car Layout (Recessed Layer 2) */
-            <div className="bg-[#0B0F19] rounded-xl p-3 space-y-2.5">
+            {/* 5-Seat Top-Down Car Layout with Real-Time Vision Seatbelt Detection */}
+            <div className="bg-muted border border-border-subtle rounded-xl p-3 space-y-2.5">
               {/* Front Row (Driver + Front Passenger) */}
               <div className="grid grid-cols-2 gap-2.5">
-                <div className="p-2.5 rounded-lg bg-[#111827] border border-emerald-500/30 flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-semibold text-[#F9FAFB]">Ghế lái (#1)</div>
-                    <div className="text-[11px] font-mono text-emerald-400">Đã thắt dây đai</div>
-                  </div>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                </div>
+                {/* Seat 1: Driver */}
+                {(() => {
+                  const isPresent = DEMO_MODE || Boolean(liveDriverOcc);
+                  const isBelted = DEMO_MODE ? true : liveDriverOcc?.seatbeltOk;
+                  const isPhone = DEMO_MODE ? scenario === 'phone' : Boolean(liveDriverOcc?.phoneDetected);
 
-                <div
-                  className={`p-2.5 rounded-lg bg-[#111827] border flex items-center justify-between ${
-                    currentMetrics.passengerSeatbeltOk
-                      ? 'border-emerald-500/30'
-                      : 'border-amber-500/50'
-                  }`}
-                >
-                  <div>
-                    <div className="text-xs font-semibold text-[#F9FAFB]">Ghế phụ (#2)</div>
+                  let beltText = 'Đang dò tìm...';
+                  let beltColor = 'text-muted-foreground';
+                  let dotColor = 'bg-muted-foreground/50';
+                  let borderColor = 'border-border';
+
+                  if (!isPresent) {
+                    beltText = cameraState === 'running' ? 'Chưa thấy tài xế' : 'Chưa bật camera';
+                  } else if (isBelted === true) {
+                    beltText = 'Đã thắt dây đai (Vision)';
+                    beltColor = 'text-emerald-400';
+                    dotColor = 'bg-safe';
+                    borderColor = 'border-safe/30';
+                  } else if (isBelted === false) {
+                    beltText = 'Chưa cài đai (!)';
+                    beltColor = 'text-rose-400';
+                    dotColor = 'bg-danger animate-pulse';
+                    borderColor = 'border-danger/50';
+                  } else {
+                    beltText = 'Đang quét quang học...';
+                    beltColor = 'text-primary';
+                    dotColor = 'bg-primary';
+                  }
+
+                  return (
+                    <div className={`p-2.5 rounded-lg bg-card border flex items-center justify-between shadow-xs ${borderColor}`}>
+                      <div className="space-y-0.5 truncate">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-foreground">Ghế lái (#1)</span>
+                          {isPhone && (
+                            <span className="px-1.5 py-0.2 bg-rose-500/20 text-rose-400 border border-rose-500/40 text-[9px] font-mono rounded font-bold animate-pulse">
+                              CẦM ĐT
+                            </span>
+                          )}
+                        </div>
+                        <div className={`text-[11px] font-mono ${beltColor} truncate`}>{beltText}</div>
+                      </div>
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+                    </div>
+                  );
+                })()}
+
+                {/* Seat 2: Front Passenger */}
+                {(() => {
+                  const isPresent = DEMO_MODE ? true : Boolean(livePassengerOcc);
+                  const isBelted = DEMO_MODE ? currentMetrics.passengerSeatbeltOk : livePassengerOcc?.seatbeltOk;
+
+                  let beltText = 'Trống';
+                  let beltColor = 'text-muted-foreground/60';
+                  let dotColor = 'bg-muted-foreground/30';
+                  let borderColor = 'border-border';
+
+                  if (!isPresent) {
+                    beltText = 'Ghế trống';
+                  } else if (isBelted === true) {
+                    beltText = 'Đã thắt dây đai (Vision)';
+                    beltColor = 'text-emerald-400';
+                    dotColor = 'bg-safe';
+                    borderColor = 'border-safe/30';
+                  } else if (isBelted === false) {
+                    beltText = 'Chưa cài đai (!)';
+                    beltColor = 'text-amber-400';
+                    dotColor = 'bg-warning animate-pulse';
+                    borderColor = 'border-warning/50';
+                  } else {
+                    beltText = 'Có người (Đang quét)';
+                    beltColor = 'text-primary';
+                    dotColor = 'bg-primary';
+                  }
+
+                  return (
+                    <div className={`p-2.5 rounded-lg bg-card border flex items-center justify-between shadow-xs ${borderColor}`}>
+                      <div className="space-y-0.5 truncate">
+                        <div className="text-xs font-semibold text-foreground">Ghế phụ (#2)</div>
+                        <div className={`text-[11px] font-mono ${beltColor} truncate`}>{beltText}</div>
+                      </div>
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Rear Row (3 Seats) */}
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { name: 'Sau Trái', role: 'rear_left' },
+                  { name: 'Sau Giữa', role: 'rear_center' },
+                  { name: 'Sau Phải', role: 'rear_right' },
+                ].map(({ name, role }) => {
+                  const rearOcc = liveTelemetry?.oms?.persons17kpts?.find((p) => (p as unknown as { role?: string }).role === role);
+                  const isOcc = Boolean(rearOcc);
+                  const isBelted = rearOcc?.seatbeltOk;
+                  return (
                     <div
-                      className={`text-[11px] font-mono ${
-                        currentMetrics.passengerSeatbeltOk ? 'text-emerald-400' : 'text-amber-400'
+                      key={name}
+                      className={`p-2 rounded-md bg-card/50 text-center border ${
+                        isOcc ? (isBelted ? 'border-safe/30' : 'border-warning/40') : 'border-border-subtle'
                       }`}
                     >
-                      {currentMetrics.passengerSeatbeltOk
-                        ? 'Đã thắt dây đai'
-                        : 'Chưa cài đai (!)'}
+                      <div className="text-[11px] text-muted-foreground truncate">{name}</div>
+                      <div
+                        className={`text-[10px] font-mono truncate ${
+                          isOcc ? (isBelted ? 'text-emerald-400' : 'text-amber-400') : 'text-muted-foreground/60'
+                        }`}
+                      >
+                        {isOcc ? (isBelted ? 'Có mặt (Đai OK)' : 'Chưa cài đai!') : 'Trống'}
+                      </div>
                     </div>
-                  </div>
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      currentMetrics.passengerSeatbeltOk ? 'bg-emerald-400' : 'bg-amber-400'
-                    }`}
-                  />
-                </div>
+                  );
+                })}
               </div>
 
-              {/* Rear Row (3 Empty Seats) */}
-              <div className="grid grid-cols-3 gap-2">
-                {['Sau Trái', 'Sau Giữa', 'Sau Phải'].map((seatName) => (
-                  <div
-                    key={seatName}
-                    className="p-2 rounded-md bg-[#111827]/40 text-center"
-                  >
-                    <div className="text-[11px] text-[#9CA3AF]">{seatName}</div>
-                    <div className="text-[10px] font-mono text-[#64748B]">Trống</div>
-                  </div>
-                ))}
+              <div className="text-[10px] font-mono text-muted-foreground/80 flex items-center justify-between pt-1">
+                <span>Nhận diện đai: Quang học dải chéo vai–hông</span>
+                <span className="text-primary">Vision AI Euro NCAP</span>
               </div>
             </div>
-            )}
 
             {/* ST-GCN Behavior Status Line */}
-            <div className="flex items-center justify-between text-xs font-mono pt-1 border-t border-[#1F2937]">
+            <div className="flex items-center justify-between text-xs font-mono pt-1 border-t border-border">
               <span>
                 Vô-lăng:{' '}
                 {DEMO_MODE ? (
@@ -1339,7 +1497,7 @@ export default function LiveMonitorPage() {
                     {currentMetrics.handsOnWheel ? 'Hai tay' : 'Rời 1 tay'}
                   </strong>
                 ) : (
-                  <strong className="text-[#64748B]">Chưa hỗ trợ</strong>
+                  <strong className="text-muted-foreground/60">Chưa hỗ trợ</strong>
                 )}
               </span>
               <span>
@@ -1352,19 +1510,19 @@ export default function LiveMonitorPage() {
           </div>
 
           {/* Block 3: Live Event Stream Table (Layer 1 Surface) */}
-          <div className="bg-[#111827] border border-[#1F2937] rounded-xl p-4 flex flex-col space-y-2.5 shadow-xs">
+          <div className="bg-card border border-border rounded-xl p-4 flex flex-col space-y-2.5 shadow-xs">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Sự Kiện Trực Tiếp
               </h2>
-              <Link href="/events" className="text-xs font-mono text-[#06B6D4] hover:underline">
+              <Link href="/events" className="text-xs font-mono text-primary hover:underline">
                 Xem tất cả ({events.length}) →
               </Link>
             </div>
 
-            <div className="h-[210px] overflow-y-auto rounded-lg bg-[#0B0F19]">
+            <div className="h-[210px] overflow-y-auto rounded-lg bg-muted border border-border-subtle">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 bg-[#111827] text-[#9CA3AF] font-mono text-[11px] border-b border-[#1F2937]">
+                <thead className="sticky top-0 bg-card/95 backdrop-blur-xs text-muted-foreground font-mono text-[11px] border-b border-border">
                   <tr>
                     <th className="py-2 px-2.5">Thời gian</th>
                     <th className="py-2 px-2">Vi phạm</th>
@@ -1372,31 +1530,31 @@ export default function LiveMonitorPage() {
                     <th className="py-2 px-2 text-right">Chi tiết</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#1F2937]/70 font-mono tabular-nums">
+                <tbody className="divide-y divide-border/60 font-mono tabular-nums">
                   {events.slice(0, 10).map((ev) => (
                     <tr
                       key={ev.id}
-                      className="group hover:bg-[#1E293B]/40 transition-colors"
+                      className="group hover:bg-card/60 transition-colors"
                     >
-                      <td className="py-2 px-2.5 text-[#9CA3AF] whitespace-nowrap">
+                      <td className="py-2 px-2.5 text-muted-foreground whitespace-nowrap">
                         {ev.timestamp}
                       </td>
-                      <td className="py-2 px-2 font-sans font-medium text-[#F9FAFB]">
-                        <Link href={`/events/${ev.id}`} className="hover:text-[#06B6D4]">
+                      <td className="py-2 px-2 font-sans font-medium text-foreground">
+                        <Link href={`/events/${ev.id}`} className="hover:text-primary transition-colors">
                           {ev.behavior}
                         </Link>
                       </td>
                       <td className="py-2 px-2 whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium ${
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium ${
                             ev.severity === 'DANGER'
-                              ? 'bg-rose-500/10 text-rose-400 ring-1 ring-inset ring-rose-500/20'
-                              : 'bg-amber-500/10 text-amber-400 ring-1 ring-inset ring-amber-500/20'
+                              ? 'bg-danger-bg text-rose-300 border border-danger/30'
+                              : 'bg-warning-bg text-amber-300 border border-warning/30'
                           }`}
                         >
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${
-                              ev.severity === 'DANGER' ? 'bg-rose-500 animate-pulse' : 'bg-amber-500'
+                              ev.severity === 'DANGER' ? 'bg-danger animate-pulse' : 'bg-warning'
                             }`}
                           />
                           {ev.severity === 'DANGER' ? 'Nguy hiểm' : 'Cảnh báo'}
@@ -1407,7 +1565,7 @@ export default function LiveMonitorPage() {
                           type="button"
                           onClick={() => setSelectedSnapshotEvent(ev)}
                           aria-label={`Xem nhanh ảnh sự kiện ${ev.id}`}
-                          className="text-[#06B6D4] hover:underline inline-flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity"
+                          className="text-primary hover:underline inline-flex items-center gap-1 opacity-85 group-hover:opacity-100 transition-opacity"
                         >
                           <Eye className="w-3.5 h-3.5" />
                           <span>Xem</span>
@@ -1428,15 +1586,15 @@ export default function LiveMonitorPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="snapshot-modal-title"
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="bg-[#1E293B] border border-[#334155] rounded-[8px] max-w-2xl w-full p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#334155] pb-3">
+          <div className="bg-card border border-border rounded-xl max-w-2xl w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-border pb-3">
               <div>
-                <h3 id="snapshot-modal-title" className="text-base font-bold text-[#F9FAFB]">
+                <h3 id="snapshot-modal-title" className="text-base font-bold text-foreground">
                   Ảnh Chụp Vi Phạm #{selectedSnapshotEvent.id} — {selectedSnapshotEvent.behavior}
                 </h3>
-                <p className="text-xs font-mono text-[#9CA3AF]">
+                <p className="text-xs font-mono text-muted-foreground">
                   Thời điểm: {selectedSnapshotEvent.dateStr} {selectedSnapshotEvent.timestamp} |{' '}
                   {selectedSnapshotEvent.metricsSummary}
                 </p>
@@ -1445,7 +1603,7 @@ export default function LiveMonitorPage() {
                 type="button"
                 aria-label="Đóng cửa sổ xem ảnh"
                 onClick={() => setSelectedSnapshotEvent(null)}
-                className="p-1.5 rounded bg-[#111827] text-[#9CA3AF] hover:text-[#F9FAFB]"
+                className="p-1.5 rounded-lg bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1456,41 +1614,41 @@ export default function LiveMonitorPage() {
               <img
                 src={`${BACKEND_BASE}${selectedSnapshotEvent.snapshotUrl}`}
                 alt={`Ảnh chụp sự kiện ${selectedSnapshotEvent.id}`}
-                className="w-full rounded-md border border-[#334155]"
+                className="w-full rounded-lg border border-border"
               />
             ) : !DEMO_MODE ? (
-              <div className="aspect-video w-full rounded-md bg-[#111827] border border-[#334155] flex items-center justify-center text-xs text-[#9CA3AF]">
+              <div className="aspect-video w-full rounded-lg bg-muted border border-border flex items-center justify-center text-xs text-muted-foreground">
                 Sự kiện này không có ảnh chụp
               </div>
             ) : (
-            <CabinHudCanvas
-              scenario={selectedSnapshotEvent.scenarioType}
-              severity={selectedSnapshotEvent.severity}
-              ear={selectedSnapshotEvent.ear}
-              mar={selectedSnapshotEvent.mar}
-              perclos={selectedSnapshotEvent.perclos}
-              yaw={selectedSnapshotEvent.yaw}
-              pitch={selectedSnapshotEvent.pitch}
-              roll={selectedSnapshotEvent.roll}
-              fps={58.4}
-              detMs={4.2}
-              kptMs={6.8}
-              stgcnMs={3.1}
-              compactMode={true}
-            />
+              <CabinHudCanvas
+                scenario={selectedSnapshotEvent.scenarioType}
+                severity={selectedSnapshotEvent.severity}
+                ear={selectedSnapshotEvent.ear}
+                mar={selectedSnapshotEvent.mar}
+                perclos={selectedSnapshotEvent.perclos}
+                yaw={selectedSnapshotEvent.yaw}
+                pitch={selectedSnapshotEvent.pitch}
+                roll={selectedSnapshotEvent.roll}
+                fps={58.4}
+                detMs={4.2}
+                kptMs={6.8}
+                stgcnMs={3.1}
+                compactMode={true}
+              />
             )}
 
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
                 onClick={() => setSelectedSnapshotEvent(null)}
-                className="h-9 px-4 rounded-[6px] bg-[#111827] text-[#F9FAFB] text-xs font-medium"
+                className="h-9 px-4 rounded-lg bg-muted hover:bg-muted/80 text-foreground text-xs font-medium border border-border transition-colors"
               >
                 Đóng
               </button>
               <Link
                 href={`/events/${selectedSnapshotEvent.id}`}
-                className="h-9 px-4 rounded-[6px] bg-[#06B6D4] text-[#0B0F19] font-semibold text-xs flex items-center gap-1.5"
+                className="h-9 px-4 rounded-lg bg-primary hover:bg-primary-hover text-primary-foreground font-semibold text-xs flex items-center gap-1.5 transition-colors"
               >
                 <span>Mở Phân Tích Pháp Y Chi Tiết (/events/{selectedSnapshotEvent.id}) →</span>
               </Link>

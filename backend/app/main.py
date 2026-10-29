@@ -49,6 +49,13 @@ from app.security import (
     verify_media_signature,
     ws_tickets,
 )
+from app.core.calibration import (
+    CalibrationError,
+    CalibrationResult,
+    CalibrationSample,
+    compute_calibration,
+    personal_ear_threshold,
+)
 from app.core.camera import CameraHealthMonitor, CameraStream, JpegRingBuffer
 from app.core.pipeline import PipelineSession, SharedCameraPipeline, state_payload
 from app.core.recorder import ClipJob, ClipRecorder
@@ -103,6 +110,10 @@ model_lock = threading.Lock()
 current_engine: str = "PyTorch FP32"
 # Thresholds applied to every pipeline session (new and running)
 fsm_thresholds: dict[str, float] = {}
+# Camera mounting offset (yaw0, pitch0) from the active driver calibration
+pose_zeros: tuple[float, float] = (0.0, 0.0)
+# Live calibration: the driver looks ahead this long while samples are collected
+CALIBRATION_SECONDS = 5.0
 sessions_lock = threading.Lock()
 live_sessions: set[PipelineSession] = set()
 shared_camera_pipeline: SharedCameraPipeline | None = None
@@ -118,7 +129,7 @@ global_stats = {
 
 
 def new_session() -> PipelineSession:
-    session = PipelineSession(model, model_lock, dict(fsm_thresholds))
+    session = PipelineSession(model, model_lock, dict(fsm_thresholds), pose_zeros, settings.driver_roi_rect)
     with sessions_lock:
         live_sessions.add(session)
     return session
@@ -137,11 +148,34 @@ def apply_fsm_thresholds(updates: dict[str, float]):
         session.apply_thresholds(updates)
 
 
+def apply_pose_zeros(zeros: tuple[float, float]):
+    global pose_zeros
+    pose_zeros = zeros
+    with sessions_lock:
+        sessions = list(live_sessions)
+    for session in sessions:
+        session.apply_pose_zeros(zeros)
+
+
+def activate_calibration(
+    profile_name: str, ear_baseline: float, mar_baseline: float, yaw_zero: float, pitch_zero: float
+) -> tuple[int, float]:
+    """Stores the profile as active, persists the personal EAR threshold and applies everything live."""
+    profile_id = db.save_calibration_profile(
+        name=profile_name, ear=ear_baseline, mar=mar_baseline, yaw=yaw_zero, pitch=pitch_zero, set_active=True
+    )
+    ear_threshold = personal_ear_threshold(ear_baseline)
+    db.update_settings({"ear_threshold": ear_threshold})
+    apply_fsm_thresholds({"ear_threshold": ear_threshold})
+    apply_pose_zeros((yaw_zero, pitch_zero))
+    return profile_id, ear_threshold
+
+
 def get_shared_camera_pipeline() -> SharedCameraPipeline:
     global shared_camera_pipeline
     with sessions_lock:
         if shared_camera_pipeline is None:
-            session = PipelineSession(model, model_lock, dict(fsm_thresholds))
+            session = PipelineSession(model, model_lock, dict(fsm_thresholds), pose_zeros, settings.driver_roi_rect)
             live_sessions.add(session)
             shared_camera_pipeline = SharedCameraPipeline(session)
         return shared_camera_pipeline
@@ -193,7 +227,7 @@ async def retention_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global model, camera_source, clip_recorder, shared_camera_pipeline
+    global model, camera_source, clip_recorder, shared_camera_pipeline, pose_zeros
     print("[CabinGuard AI] Initializing Edge AI Server...", flush=True)
     if settings.demo_mode:
         print("[CabinGuard AI] DEMO_MODE is ON: simulated features enabled - NOT for real monitoring.", flush=True)
@@ -204,6 +238,10 @@ async def lifespan(app: FastAPI):
     fsm_thresholds.update({
         attr: db_settings[column] for column, attr in FSM_SETTING_MAP.items() if db_settings.get(column) is not None
     })
+    active_profile = db.get_active_calibration()
+    pose_zeros = (
+        (float(active_profile["baseline_yaw"]), float(active_profile["baseline_pitch"])) if active_profile else (0.0, 0.0)
+    )
 
     if os.path.exists(WEIGHTS_PATH):
         print(f"[CabinGuard AI] Loading YOLOv11-Pose from {WEIGHTS_PATH}...", flush=True)
@@ -411,6 +449,8 @@ class CalibrationApplyResponse(BaseModel):
     status: str
     profile_id: int
     active_thresholds: dict[str, float]
+    yaw_zero: float = 0.0
+    pitch_zero: float = 0.0
 
 
 class CameraSourceRequest(BaseModel):
@@ -558,23 +598,16 @@ def get_media(
 
 @protected.post("/api/calibration/apply", response_model=CalibrationApplyResponse)
 def apply_calibration(req: CalibrationRequest) -> CalibrationApplyResponse:
-    profile_id = db.save_calibration_profile(
-        name=req.profile_name,
-        ear=req.baseline_ear,
-        mar=req.baseline_mar,
-        yaw=req.baseline_yaw,
-        pitch=req.baseline_pitch,
-        set_active=True,
+    profile_id, ear_threshold = activate_calibration(
+        req.profile_name, req.baseline_ear, req.baseline_mar, req.baseline_yaw, req.baseline_pitch
     )
-    # Derived thresholds stay within the same safety bounds as manual settings, and are persisted
-    # so they survive a restart.
-    derived = {
-        "ear_threshold": round(min(0.35, max(0.10, req.baseline_ear * 0.70)), 3),
-        "yawn_mar_threshold": round(min(1.0, max(0.30, req.baseline_mar * 2.8)), 3),
-    }
-    db.update_settings(derived)
-    apply_fsm_thresholds({FSM_SETTING_MAP[key]: value for key, value in derived.items()})
-    return CalibrationApplyResponse(status="success", profile_id=profile_id, active_thresholds=derived)
+    return CalibrationApplyResponse(
+        status="success",
+        profile_id=profile_id,
+        active_thresholds={"ear_threshold": ear_threshold},
+        yaw_zero=req.baseline_yaw,
+        pitch_zero=req.baseline_pitch,
+    )
 
 
 @protected.post("/api/engine/switch", response_model=EngineSwitchResponse, dependencies=[Depends(require_demo_mode)])
@@ -929,6 +962,33 @@ async def monitor_telemetry_ws(
         async with send_lock:
             await websocket.send_text(text)
 
+    # Live calibration requested by this dashboard: samples are taken from this connection's stream
+    calibration: dict[str, Any] = {"deadline": None, "profile_name": "", "samples": []}
+
+    async def finish_calibration(session: PipelineSession):
+        samples: list[CalibrationSample] = calibration["samples"]
+        name = calibration["profile_name"]
+        calibration.update(deadline=None, samples=[])
+        try:
+            result: CalibrationResult = compute_calibration(samples, session.pose_zeros)
+        except CalibrationError as e:
+            await send_json({"type": "calibration", "status": "failed", "reason": str(e)})
+            return
+        profile_id, ear_threshold = await asyncio.to_thread(
+            activate_calibration, name, result.ear_baseline, result.mar_baseline, result.yaw_zero, result.pitch_zero
+        )
+        await send_json({
+            "type": "calibration",
+            "status": "ok",
+            "profileId": profile_id,
+            "profileName": name,
+            "earBaseline": result.ear_baseline,
+            "earThreshold": ear_threshold,
+            "yawZero": result.yaw_zero,
+            "pitchZero": result.pitch_zero,
+            "samplesUsed": result.samples_used,
+        })
+
     async def client_listener():
         try:
             while True:
@@ -940,6 +1000,13 @@ async def monitor_telemetry_ws(
                     action = data.get("action")
                     if action == "ping":
                         await send_json({"action": "pong"})
+                    elif action == "calibrate" and calibration["deadline"] is None:
+                        name = data.get("profile_name")
+                        calibration["profile_name"] = (
+                            name.strip()[:64] if isinstance(name, str) and name.strip() else "Tài xế"
+                        )
+                        calibration["samples"] = []
+                        calibration["deadline"] = time.monotonic() + CALIBRATION_SECONDS
                     elif action == "frame" and isinstance(data.get("image"), str):
                         if client_frame_queue.full():
                             try:
@@ -1085,6 +1152,22 @@ async def monitor_telemetry_ws(
                 det_ms, kpt_ms = result["det_ms"], result["kpt_ms"]
                 driver_detected = raw["driver"]
 
+            calibration_progress: dict[str, Any] | None = None
+            if calibration["deadline"] is not None:
+                if fresh and raw is not None:
+                    calibration["samples"].append(CalibrationSample(
+                        face_detected=raw["face"], ear=raw["ear"], mar=raw["mar"], yaw=raw["yaw"], pitch=raw["pitch"],
+                    ))
+                remaining = calibration["deadline"] - time.monotonic()
+                if remaining <= 0:
+                    await finish_calibration(session)
+                else:
+                    calibration_progress = {
+                        "status": "collecting",
+                        "progress": round(1.0 - remaining / CALIBRATION_SECONDS, 2),
+                        "remainingSec": round(remaining, 1),
+                    }
+
             if fresh and (fsm_res["should_trigger_event"] or fsm_res["episode_closed"]):
                 await asyncio.to_thread(
                     handle_fsm_events, session, fsm_res, raw, frame, evidence, time.monotonic()
@@ -1126,6 +1209,7 @@ async def monitor_telemetry_ws(
                 "frameSize": {"width": frame.shape[1], "height": frame.shape[0]} if frame is not None else None,
                 "videoSource": source_type,
                 "cameraOk": health.ok,
+                "calibration": calibration_progress,
             }
             await send_json(payload)
 

@@ -247,39 +247,40 @@ export default function CabinHudCanvas({
         }
       }
 
-      // Check if we have REAL AI LANDMARKS from Backend WebSocket
-      const hasRealAiData = Boolean(
-        p.realLandmarks50 && p.realLandmarks50.length >= 50
-      );
+      // ==========================================
+      // REAL AI OVERLAY (LIVE INFERENCE FROM GPU)
+      // ==========================================
+      const scalePt = (pt: [number, number, number]) => {
+        let px = pt[0];
+        let py = pt[1];
+        // Detect normalized [0..1] vs absolute resolution
+        if (px <= 1.5 && py <= 1.5) {
+          px = px * w;
+          py = py * h;
+        } else {
+          px = (px / 1280) * w;
+          py = (py / 720) * h;
+        }
+        if (p.mirrorMode) {
+          px = w - px;
+        }
+        return { x: px, y: py, conf: pt[2] ?? 1.0 };
+      };
 
-      if (hasRealAiData && p.realLandmarks50) {
-        // ==========================================
-        // REAL AI OVERLAY (LIVE INFERENCE FROM GPU)
-        // ==========================================
-        const scalePt = (pt: [number, number, number]) => {
-          let px = pt[0];
-          let py = pt[1];
-          // Detect normalized [0..1] vs absolute resolution
-          if (px <= 1.5 && py <= 1.5) {
-            px = px * w;
-            py = py * h;
-          } else {
-            px = (px / 1280) * w;
-            py = (py / 720) * h;
-          }
-          if (p.mirrorMode) {
-            px = w - px;
-          }
-          return { x: px, y: py, conf: pt[2] ?? 1.0 };
-        };
+      const hasRealDms = Boolean(p.realLandmarks50 && p.realLandmarks50.length >= 50);
+      const hasRealOms = Boolean(p.realPersons17Kpts && p.realPersons17Kpts.length > 0);
+      const hasRealPhones = Boolean(p.realPhonesBbox && p.realPhonesBbox.length > 0);
+      const hasRealAiData = hasRealDms || hasRealOms || hasRealPhones || Boolean(p.realDriverBbox);
 
-        const pts50 = p.realLandmarks50.map(scalePt);
+      if (hasRealAiData) {
         const isAlert = p.ear < 0.22 || p.severity === 'DANGER';
         const isMouthAlert = p.mar > 0.55 || p.scenario === 'yawning';
         const landmarkColor = isAlert || isMouthAlert ? '#EF4444' : '#10B981';
 
-        // 1. Draw Real 50 Facial Landmarks
-        if (p.show50FaceLandmarks) {
+        // 1. Draw Real 50 Facial Landmarks (if face detected)
+        if (hasRealDms && p.realLandmarks50 && p.show50FaceLandmarks) {
+          const pts50 = p.realLandmarks50.map(scalePt);
+
           // Draw individual points
           pts50.forEach((pt, idx) => {
             if (pt.conf >= 0.25) {
@@ -329,42 +330,57 @@ export default function CabinHudCanvas({
             ctx.closePath();
             ctx.stroke();
           }
-        }
 
-        // 2. Draw 3D Head Pose Axes at Nose Tip (Index 13)
-        if (p.show3DHeadAxes && pts50[13]) {
-          const nose = pts50[13];
-          const yawDir = p.mirrorMode ? -1 : 1;
-          const yawLength = 36 * yawDir;
-          const pitchLength = 36;
+          // 2. Draw 3D Head Pose Axes at Nose Tip (Index 13)
+          if (p.show3DHeadAxes && pts50[13]) {
+            const nose = pts50[13];
+            const yawDir = p.mirrorMode ? -1 : 1;
+            const yawLength = 36 * yawDir;
+            const pitchLength = 36;
 
-          // Yaw Axis (Red)
-          ctx.strokeStyle = '#EF4444';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.moveTo(nose.x, nose.y);
-          ctx.lineTo(nose.x + yawLength * Math.cos((p.yaw * Math.PI) / 180), nose.y);
-          ctx.stroke();
+            // Yaw Axis (Red)
+            ctx.strokeStyle = '#EF4444';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(nose.x, nose.y);
+            ctx.lineTo(nose.x + yawLength * Math.cos((p.yaw * Math.PI) / 180), nose.y);
+            ctx.stroke();
 
-          // Pitch Axis (Green)
-          ctx.strokeStyle = '#10B981';
-          ctx.beginPath();
-          ctx.moveTo(nose.x, nose.y);
-          ctx.lineTo(nose.x, nose.y - pitchLength * Math.cos((p.pitch * Math.PI) / 180));
-          ctx.stroke();
+            // Pitch Axis (Green)
+            ctx.strokeStyle = '#10B981';
+            ctx.beginPath();
+            ctx.moveTo(nose.x, nose.y);
+            ctx.lineTo(nose.x, nose.y - pitchLength * Math.cos((p.pitch * Math.PI) / 180));
+            ctx.stroke();
 
-          // Roll Axis (Cyan)
+            // Roll Axis (Cyan)
+            ctx.strokeStyle = '#06B6D4';
+            ctx.beginPath();
+            ctx.moveTo(nose.x, nose.y);
+            ctx.lineTo(nose.x - 20 * yawDir, nose.y + 18);
+            ctx.stroke();
+
+            // Nose apex point
+            ctx.beginPath();
+            ctx.arc(nose.x, nose.y, 3.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#F9FAFB';
+            ctx.fill();
+          }
+        } else if (frameSource && !hasRealDms) {
+          // Live camera is active but face is not detected yet
+          const cx = w * 0.5;
+          const cy = h * 0.44;
+          const rx = w * 0.16;
+          const ry = h * 0.28;
+
+          ctx.save();
           ctx.strokeStyle = '#06B6D4';
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([8, 6]);
           ctx.beginPath();
-          ctx.moveTo(nose.x, nose.y);
-          ctx.lineTo(nose.x - 20 * yawDir, nose.y + 18);
+          ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
           ctx.stroke();
-
-          // Nose apex point
-          ctx.beginPath();
-          ctx.arc(nose.x, nose.y, 3.5, 0, Math.PI * 2);
-          ctx.fillStyle = '#F9FAFB';
-          ctx.fill();
+          ctx.restore();
         }
 
         // 3. Draw Real Driver Bounding Box
@@ -402,7 +418,7 @@ export default function CabinHudCanvas({
           );
         }
 
-        // 4. Draw Real OMS Persons Skeletons (17 COCO Keypoints)
+        // 4. Draw Real OMS Persons Skeletons (17 COCO Keypoints) & Seatbelt Visualization
         if (p.show17OmsKeypoints && p.realPersons17Kpts && p.realPersons17Kpts.length > 0) {
           p.realPersons17Kpts.forEach((person) => {
             const personKpts = person.keypoints.map(scalePt);
@@ -422,6 +438,47 @@ export default function CabinHudCanvas({
               }
             });
             ctx.restore();
+
+            // Draw 3-point Seatbelt Diagonal Strap
+            const isDriver = person.role === 'driver';
+            const sIdx = isDriver ? 5 : 6;
+            const hIdx = isDriver ? 12 : 11;
+            const shoulderPt = personKpts[sIdx];
+            const hipPt = personKpts[hIdx];
+
+            if (shoulderPt && hipPt && shoulderPt.conf >= 0.25 && hipPt.conf >= 0.20) {
+              ctx.save();
+              if (person.seatbeltOk === true) {
+                // Belt Fastened: Solid cyan-green glow line
+                ctx.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+                ctx.lineWidth = 3.5;
+                ctx.beginPath();
+                ctx.moveTo(shoulderPt.x, shoulderPt.y);
+                ctx.lineTo(hipPt.x, hipPt.y);
+                ctx.stroke();
+              } else if (person.seatbeltOk === false) {
+                // Unbelted: Dashed warning amber/red strap
+                ctx.setLineDash([6, 4]);
+                ctx.strokeStyle = '#EF4444';
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                ctx.moveTo(shoulderPt.x, shoulderPt.y);
+                ctx.lineTo(hipPt.x, hipPt.y);
+                ctx.stroke();
+
+                // Unbelted text tag along diagonal midpoint
+                const midX = (shoulderPt.x + hipPt.x) / 2;
+                const midY = (shoulderPt.y + hipPt.y) / 2;
+                ctx.fillStyle = '#EF4444';
+                ctx.fillRect(midX - 35, midY - 10, 70, 18);
+                ctx.fillStyle = '#FFFFFF';
+                ctx.font = '700 9px "JetBrains Mono", monospace';
+                ctx.textAlign = 'center';
+                ctx.fillText('NO SEATBELT', midX, midY + 3);
+                ctx.textAlign = 'start';
+              }
+              ctx.restore();
+            }
 
             // Draw joints
             personKpts.forEach((kpt) => {
