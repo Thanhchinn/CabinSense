@@ -20,6 +20,9 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+.pytest_cache/
+.ruff_cache/
+coverage/
 
 # Virtual Environments
 venv/
@@ -55,9 +58,21 @@ Thumbs.db
 .agent/
 AGENTS.md
 
+# Local-only notes, audit reports & interview/CV prep
+docs/
+interview-cv/
+
 # Build caches & AI-Studio scratch artifacts (never commit)
 *.tsbuildinfo
+frontend/next-env.d.ts
 frontend/.aistudio/
+
+# Model weights (binary artifacts downloaded via backend/scripts/download_weights.py)
+backend/weights/*.pt
+backend/weights/*.task
+backend/weights/*.onnx
+backend/weights/*.engine
+backend/weights/*.tmp
 
 # Internal documents must not live in a publicly served folder
 frontend/public/assets/aistudio/
@@ -65,3 +80,11 @@ frontend/public/assets/aistudio/
 # Local secrets
 .env
 backend/.env
+
+# Golden evaluation videos contain faces (personal data): keep them out of git
+backend/evals/golden/*.mp4
+backend/evals/golden/*.avi
+backend/evals/golden/*.mov
+backend/evals/golden/*.mkv
+backend/evals/golden/*.webm
+backend/evals/reports/
