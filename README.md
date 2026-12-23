@@ -26,56 +26,52 @@
 ## 🏗️ Kiến trúc Hệ thống (System Architecture)
 
 ```mermaid
-flowchart TB
-    subgraph Capture ["1. Thu nhận & Sức khỏe Camera (camera.py)"]
-        CAM["Server Webcam (On-Demand)\nhoặc Browser Webcam (640x480 @ 30fps)"]
-        RING["Drop-Oldest RingBuffer (N=2)\n(Chống trễ tích lũy FIFO)"]
-        HEALTH["CameraHealthMonitor\n(Mất tín hiệu | Che ống kính | Đứng hình blake2b)"]
-        JBUF["JpegRingBuffer (RAM)\n(JPEG Q=80, nhẹ gấp 10-20x raw frame)"]
+flowchart LR
+    subgraph S1["1. Capture & Health"]
+        direction TB
+        CAM["Webcam 30 FPS\nServer / Browser"]
+        RING["Drop-Oldest N=2\n& JpegRingBuffer"]
+        HEALTH["CameraHealthMonitor\nSignal · Dark · blake2b"]
+        CAM --> RING
+        CAM --> HEALTH
     end
 
-    subgraph AI_Pipeline ["2. Edge AI Inference Pipeline (pipeline.py)"]
-        subgraph DMS_Branch ["DMS Engine (dms.py)"]
-            MP["MediaPipe FaceLandmarker\n(478 3D Landmarks + 52 Blendshapes)"]
-            BIO["50 Landmarks | EAR + MAR (Blendshape-reinforced)\n3D Head Pose (solvePnP + RQDecomp3x3)"]
-            FILT["EMA Filter & Time-Weighted PERCLOS 60s\n(Raw EAR, 30s warmup, 10s absence reset)"]
-            MP --> BIO --> FILT
-        end
-
-        subgraph OMS_Branch ["OMS Engine (oms.py + phone.py)"]
-            YOLO_P["YOLOv11n-Pose (imgsz=320)\n17 COCO Keypoints + Person Bboxes"]
-            OCC["Driver Binding + 5-Seat Topology\nOptical 3-Point Seatbelt + Pose Phone Cue"]
-            PHONE["Two-Stage PhoneConfirmer\nYOLOv11n (class 67) trên ROI quanh tay\n(SHA-256 verified, 5Hz + 1s memory)"]
-            YOLO_P --> OCC --> PHONE
-        end
-
-        MP -- "driver_hint (tâm mặt tài xế)" --> OCC
+    subgraph S2["2. Edge AI Pipeline"]
+        direction TB
+        DMS["MediaPipe FaceLandmarker\n478→50 Pts · Blendshapes\nEAR/MAR · solvePnP · PERCLOS"]
+        OMS["YOLOv11n-Pose (17 Kpts)\n5-Seat OMS · Optical Seatbelt\nPose Phone Cue"]
+        PHONE["YOLOv11n (Class 67)\nTwo-Stage Phone ROI (5Hz)"]
+        DMS -. "driver_hint" .-> OMS
+        OMS --> PHONE
     end
 
-    subgraph Decision ["3. Ra Quyết định & Hộp đen (fsm.py, recorder.py, retention.py)"]
-        FSM["Safety FSM (Episode-based)\nSAFE | WARNING | CRITICAL | NO_FACE | CAMERA_FAULT"]
-        REC["ClipRecorder Background Thread (PyAV)\nMã hóa H.264 MP4 (pre 5s + post 5s, faststart)"]
-        DB[("SQLite (cabinguard.db)\nSettings | Calibrations | Events | Telemetry Series")]
-        RET["Auto Retention Loop\n(30 ngày / Hạn mức 5GB)"]
+    subgraph S3["3. FSM & Blackbox"]
+        direction TB
+        FSM["Safety FSM (5 States)\nEpisode Deduplication"]
+        REC["PyAV H.264 Recorder\n±5s MP4 (Background)"]
+        DB[("SQLite + Retention\n30d / 5GB Cap")]
+        FSM --> DB
+        FSM --> REC --> DB
     end
 
-    subgraph Delivery ["4. Bảo mật & Dashboard (Next.js 15 / React 19 / TypeScript)"]
-        WS["WebSocket /ws/monitor (~30Hz)\n(One-time Ticket + Origin Allow-list)"]
-        API["Protected REST APIs & Signed Media URLs\n(Bearer Token + HMAC-SHA256 TTL 5p)"]
-        HUD["HTML5 Canvas 2D HUD + Zod Validation\nBiometric Cards | 5-Seat OMS | Forensics | Web Audio"]
+    subgraph S4["4. Security & Dashboard"]
+        direction TB
+        WS["WS /ws/monitor 30Hz\nOne-Time Ticket · Origin"]
+        API["REST + Signed Media\nBearer · HMAC TTL 5m"]
+        HUD["Next.js 15 Canvas HUD\nZod · 5-Seat · Audio"]
+        WS --> HUD
+        API --> HUD
     end
 
-    CAM --> RING & HEALTH & JBUF
-    RING --> MP & YOLO_P
-    FILT & OCC & PHONE & HEALTH --> FSM
-    FSM -- "Mở / Đóng Episode" --> DB
-    FSM -- "Trigger ClipJob" --> REC
-    JBUF -- "Window [t-5s, t+5s]" --> REC
-    REC --> DB
-    RET --> DB
-    FSM & FILT & OCC & PHONE --> WS
+    RING --> DMS
+    RING --> OMS
+    RING -. "±5s JPEG" .-> REC
+    HEALTH --> FSM
+    DMS --> FSM
+    OMS --> FSM
+    PHONE --> FSM
+    FSM --> WS
     DB --> API
-    WS & API --> HUD
 ```
 
 ---
