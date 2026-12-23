@@ -65,9 +65,28 @@ class TestCameraHealth(unittest.TestCase):
     def test_frozen_image(self):
         frozen = _scene(7)
         self._feed(lambda i: frozen, seconds=2.5)
+        self.assertTrue(self.mon.status(self.t).ok, "a 2.5 s repeat is not yet a frozen camera")
+        self._feed(lambda i: frozen, seconds=1.0)
         status = self.mon.status(self.t)
         self.assertFalse(status.ok)
         self.assertIn("đứng", status.reason)
+
+    def test_still_driver_with_sensor_noise_is_not_frozen(self):
+        # Regression: a driver holding still (eyes closed / mouth open) in front of a static background.
+        # Only sensor noise changes between frames; this must never read as a frozen camera.
+        still = np.full((480, 640, 3), 200, np.uint8)  # bright wall
+        cv2.circle(still, (320, 240), 130, (120, 150, 200), -1)  # face
+        cv2.ellipse(still, (320, 150), (140, 70), 0, 180, 360, (30, 30, 30), -1)  # dark hair
+        cv2.rectangle(still, (470, 200), (600, 480), (40, 40, 150), -1)  # wardrobe
+        rng = np.random.default_rng(3)
+
+        def noisy(_: int) -> np.ndarray:
+            noise = rng.integers(-2, 3, still.shape, dtype=np.int16)
+            return np.clip(still.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+
+        self._feed(noisy, seconds=10, fps=15)
+        status = self.mon.status(self.t)
+        self.assertTrue(status.ok, status.reason)
 
 
 class TestClipRecorder(unittest.TestCase):

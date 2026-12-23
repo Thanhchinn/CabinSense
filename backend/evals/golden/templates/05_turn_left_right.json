@@ -1,0 +1,17 @@
+{
+  "video": "05_turn_left_right.mp4",
+  "description": "Giây 5: quay trái 45° 3 giây; giây 12: quay phải 45° 3 giây",
+  "expected_events": [
+    {
+      "type": "DISTRACTION",
+      "start_sec": 5.0,
+      "max_delay_sec": 3.0
+    },
+    {
+      "type": "DISTRACTION",
+      "start_sec": 12.0,
+      "max_delay_sec": 3.0
+    }
+  ],
+  "ignore_events": []
+}

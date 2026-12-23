@@ -1,0 +1,6 @@
+{
+  "video": "01_baseline_alert.mp4",
+  "description": "Ngồi lái bình thường 20 giây, chớp mắt tự nhiên, nhìn đường",
+  "expected_events": [],
+  "ignore_events": []
+}

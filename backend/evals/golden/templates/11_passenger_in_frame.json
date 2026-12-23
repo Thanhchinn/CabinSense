@@ -1,0 +1,14 @@
+{
+  "video": "11_passenger_in_frame.mp4",
+  "description": "Có người thứ hai trong khung hình suốt clip; giây 5: TÀI XẾ nhắm mắt 2,5 giây",
+  "expected_events": [
+    {
+      "type": "MICROSLEEP",
+      "start_sec": 5.0,
+      "max_delay_sec": 3.0
+    }
+  ],
+  "ignore_events": [
+    "UNBELTED"
+  ]
+}

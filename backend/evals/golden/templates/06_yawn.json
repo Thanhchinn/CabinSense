@@ -1,0 +1,12 @@
+{
+  "video": "06_yawn.mp4",
+  "description": "Giây 5: ngáp thật (miệng mở to ~2 giây)",
+  "expected_events": [
+    {
+      "type": "YAWN",
+      "start_sec": 5.0,
+      "max_delay_sec": 4.0
+    }
+  ],
+  "ignore_events": []
+}

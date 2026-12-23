@@ -271,6 +271,8 @@ export default function CabinHudCanvas({
       const hasRealOms = Boolean(p.realPersons17Kpts && p.realPersons17Kpts.length > 0);
       const hasRealPhones = Boolean(p.realPhonesBbox && p.realPhonesBbox.length > 0);
       const hasRealAiData = hasRealDms || hasRealOms || hasRealPhones || Boolean(p.realDriverBbox);
+      // A real camera image without AI results (e.g. during a camera fault) is NOT a simulation
+      const hudSourceTag = hasRealAiData ? '[AI Live]' : frameSource ? '[Chờ AI]' : '[Sim]';
 
       if (hasRealAiData) {
         const isAlert = p.ear < 0.22 || p.severity === 'DANGER';
@@ -893,7 +895,7 @@ export default function CabinHudCanvas({
         ctx.font = '500 11px "JetBrains Mono", monospace';
         ctx.fillStyle = '#F9FAFB';
         ctx.fillText(
-          `${p.cameraLabel} ${p.mirrorMode ? '[Gương]' : ''} ${hasRealAiData ? '[AI Live]' : '[Sim]'}`,
+          `${p.cameraLabel} ${p.mirrorMode ? '[Gương]' : ''} ${hudSourceTag}`,
           18,
           29
         );
@@ -907,13 +909,15 @@ export default function CabinHudCanvas({
         ctx.fillStyle = '#06B6D4';
         ctx.fillText(trText, w - trW - 2, 29);
 
-        // Bottom-Left Corner: Mode & Status
+        // Bottom-Left Corner: Mode & Status (simulated wording only when no real camera image is shown)
         const blText = hasRealAiData
           ? 'Luồng AI: Backend WebSocket (30 Hz) · Đang theo dõi'
+          : frameSource
+          ? 'Hình camera thật · Chưa có kết quả phân tích AI'
           : p.scenario === 'occlusion'
           ? 'Chế độ bù che khuất (PoseC3D/Heatmap): Đang bật'
           : 'Kính mắt: Không | Occluded Kpts: 2/17';
-        const blW = hasRealAiData ? 330 : p.scenario === 'occlusion' ? 320 : 250;
+        const blW = hasRealAiData ? 330 : frameSource ? 300 : p.scenario === 'occlusion' ? 320 : 250;
         ctx.fillStyle = 'rgba(11, 15, 25, 0.85)';
         ctx.fillRect(12, h - 38, blW, 26);
         ctx.strokeRect(12, h - 38, blW, 26);

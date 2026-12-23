@@ -1,23 +1,25 @@
 # 🚗 CabinGuard AI (CabinSense)
-### Edge AI In-Cabin Driver Monitoring System (DMS) & Occupant Monitoring System (OMS)
-*Tuân thủ tiêu chuẩn an toàn **Euro NCAP 2024–2026** và Tối ưu hóa suy luận thời gian thực trên Thiết bị biên (Edge Computing).*
+### Real-Time Edge AI Driver Monitoring System (DMS) & Occupant Monitoring System (OMS)
+*Lấy chuẩn tham chiếu an toàn **Euro NCAP 2024–2026** — Xử lý 100% tại biên (Privacy-by-Design), tối ưu cho suy luận thời gian thực.*
 
 ---
 
-[![FastAPI](https://img.shields.io/badge/Backend-FastAPI_0.110-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![Next.js](https://img.shields.io/badge/Frontend-Next.js_14-black.svg?logo=next.js&logoColor=white)](https://nextjs.org)
-[![YOLOv11](https://img.shields.io/badge/AI_Model-YOLO11_Pose-00FFFF.svg?logo=ultralytics&logoColor=black)](https://github.com/ultralytics/ultralytics)
-[![Euro NCAP](https://img.shields.io/badge/Compliance-Euro_NCAP_2026-green.svg)](https://www.euroncap.com)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI_0.110+-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![Next.js](https://img.shields.io/badge/Frontend-Next.js_15-black.svg?logo=next.js&logoColor=white)](https://nextjs.org)
+[![YOLOv11](https://img.shields.io/badge/CV-YOLOv11_+_MediaPipe-00FFFF.svg?logo=ultralytics&logoColor=black)](https://github.com/ultralytics/ultralytics)
+[![Tests](https://img.shields.io/badge/Automated_Tests-141_Passed-10B981.svg)](#kiểm-thử--đánh-giá-testing--evaluation)
+[![Compliance](https://img.shields.io/badge/Reference-Euro_NCAP_2026-green.svg)](https://www.euroncap.com)
 
 ---
 
-## 📌 Giới thiệu Dự án (Overview)
+## 📌 Tổng quan Dự án (Overview)
 
-**CabinGuard AI (CabinSense)** là nền tảng thị giác máy tính biên (Edge AI Computer Vision) tích hợp trong khoang lái xe thông minh. Hệ thống giám sát đồng thời:
-1. **Driver Monitoring System (DMS)**: Nhận diện trạng thái tài xế (mệt mỏi, ngủ gật, mất tập trung, ngáp ngủ, quay đầu nhìn gương/cúi đầu, rời khỏi ghế lái).
-2. **Occupant Monitoring System (OMS)**: Theo dõi toàn bộ hành khách trong khoang, tự động định vị ghế ngồi (5 vị trí), kiểm tra thắt dây an toàn, và phát hiện tài xế sử dụng điện thoại bằng hình học sinh trắc động học (Biomechanical Keypoints).
-3. **Hộp đen bằng chứng số (Forensic Event Blackbox)**: Bộ nhớ đệm RAM vòng tròn (Circular Buffer 150 frames = 5 giây) tự động ghi hình và xuất video MP4 trích xuất bằng chứng trước/sau khi xảy ra vi phạm an toàn mà không làm nghẽn ổ đĩa.
+**CabinGuard AI (CabinSense)** là hệ thống Thị giác Máy tính biên (Edge AI Computer Vision) giám sát đồng thời trạng thái tài xế và an toàn khoang hành khách theo thời gian thực (**~30 FPS trên CPU**):
+
+1. **Driver Monitoring System (DMS):** Phát hiện vi giấc ngủ (Microsleep), mệt mỏi mãn tính (PERCLOS 60s), ngáp ngủ (MAR), mất tập trung / quay đầu / cúi đầu (3D Head Pose `solvePnP`), kèm **hiệu chuẩn cá nhân 5 giây** theo từng tài xế và góc đặt camera.
+2. **Occupant Monitoring System (OMS):** Theo dõi tối đa 5 người trong khoang xe qua 17 COCO Keypoints (`YOLOv11n-Pose`), định vị 5 ghế ngồi, kiểm tra dây an toàn 3 điểm quang học, và **xác nhận dùng điện thoại 2 tầng** (Pose Cue + `YOLOv11n` crop quanh tay giảm báo động giả).
+3. **Hộp đen Bằng chứng số (Zero-Blocking Forensic Blackbox):** Bộ đệm `JpegRingBuffer` trong RAM (nhẹ gấp 10–20× raw frames) kết hợp worker nền `PyAV` tự động xuất clip **H.264 MP4 (`faststart`)** trước/sau 5 giây vi phạm, ảnh snapshot, chuỗi telemetry đồng bộ và cơ chế tự động dọn dữ liệu (Retention).
+4. **Độ tin cậy & Bảo mật cấp Production:** Giám sát sức khỏe phần cứng camera (`CameraHealthMonitor` phát hiện mất tín hiệu, che ống kính, đứng hình bằng `blake2b`), tách biệt chặt chế độ thật và `DEMO_MODE`, khóa toàn bộ REST/WebSocket/Media bằng Bearer Token, One-time WS Ticket và HMAC-SHA256 Signed URLs.
 
 ---
 
@@ -25,295 +27,253 @@
 
 ```mermaid
 flowchart TB
-    subgraph Hardware ["Thiết bị Thu nhận & Xử lý (Edge Hardware)"]
-        CAM["Webcam / IR Camera\n(640x480 / 1280x720 @ 30fps)"]
-        CPU_GPU["Edge Compute Unit\n(AMD Ryzen 5 / Intel Core / NVIDIA RTX / Jetson)"]
+    subgraph Capture ["1. Thu nhận & Sức khỏe Camera (camera.py)"]
+        CAM["Server Webcam (On-Demand)\nhoặc Browser Webcam (640x480 @ 30fps)"]
+        RING["Drop-Oldest RingBuffer (N=2)\n(Chống trễ tích lũy FIFO)"]
+        HEALTH["CameraHealthMonitor\n(Mất tín hiệu | Che ống kính | Đứng hình blake2b)"]
+        JBUF["JpegRingBuffer (RAM)\n(JPEG Q=80, nhẹ gấp 10-20x raw frame)"]
     end
 
-    subgraph Backend ["Edge AI Backend (Python 3.12 / FastAPI)"]
-        CS["CameraStream Thread\n(Drop-Oldest RingBuffer N=2)"]
-        CB["Circular RAM Buffer\n(150 frames = 5s MP4)"]
-        YOLO["YOLOv11n-Pose Model\n(17 COCO Keypoints)"]
-        
-        subgraph DMS_Pipeline ["DMS Engine (dms.py)"]
-            LANDMARKS["50 Facial Landmarks Topology"]
-            EAR["Eye Aspect Ratio (EAR)"]
-            MAR["Mouth Aspect Ratio (MAR)"]
-            PNP["3D Head Pose (solvePnP + RQDecomp)"]
-            PERCLOS["PERCLOS 60s Rolling Window"]
-            EMA["EMA Temporal Smoothing"]
+    subgraph AI_Pipeline ["2. Edge AI Inference Pipeline (pipeline.py)"]
+        subgraph DMS_Branch ["DMS Engine (dms.py)"]
+            MP["MediaPipe FaceLandmarker\n(478 3D Landmarks + 52 Blendshapes)"]
+            BIO["50 Landmarks | EAR + MAR (Blendshape-reinforced)\n3D Head Pose (solvePnP + RQDecomp3x3)"]
+            FILT["EMA Filter & Time-Weighted PERCLOS 60s\n(Raw EAR, 30s warmup, 10s absence reset)"]
+            MP --> BIO --> FILT
         end
 
-        subgraph OMS_Pipeline ["OMS Engine (oms.py)"]
-            SEATS["Cabin Seating Topology (5 seats)"]
-            PHONE["Biomechanical Phone Detection"]
-            BELT["Seatbelt Line Check"]
+        subgraph OMS_Branch ["OMS Engine (oms.py + phone.py)"]
+            YOLO_P["YOLOv11n-Pose (imgsz=320)\n17 COCO Keypoints + Person Bboxes"]
+            OCC["Driver Binding + 5-Seat Topology\nOptical 3-Point Seatbelt + Pose Phone Cue"]
+            PHONE["Two-Stage PhoneConfirmer\nYOLOv11n (class 67) trên ROI quanh tay\n(SHA-256 verified, 5Hz + 1s memory)"]
+            YOLO_P --> OCC --> PHONE
         end
 
-        FSM["Safety Finite State Machine (fsm.py)\n(SAFE | WARNING | CRITICAL | NO_FACE)"]
-        DB[("SQLite Database\n(cabinguard.db)")]
+        MP -- "driver_hint (tâm mặt tài xế)" --> OCC
     end
 
-    subgraph Frontend ["Web Dashboard (Next.js 14 / TypeScript)"]
-        HUD["HTML5 Canvas HUD\n(50 Landmarks + 17 Keypoints)"]
-        WS_CLIENT["WebSocket Client (/ws/monitor)"]
-        CARDS["Telemetry & Biometric Cards\n(EAR, MAR, PERCLOS, Yaw/Pitch)"]
-        CTRL["Controls (Mirror Mode, Sensitivity, Buzzer)"]
+    subgraph Decision ["3. Ra Quyết định & Hộp đen (fsm.py, recorder.py, retention.py)"]
+        FSM["Safety FSM (Episode-based)\nSAFE | WARNING | CRITICAL | NO_FACE | CAMERA_FAULT"]
+        REC["ClipRecorder Background Thread (PyAV)\nMã hóa H.264 MP4 (pre 5s + post 5s, faststart)"]
+        DB[("SQLite (cabinguard.db)\nSettings | Calibrations | Events | Telemetry Series")]
+        RET["Auto Retention Loop\n(30 ngày / Hạn mức 5GB)"]
     end
 
-    CAM --> CS
-    CS --> CB
-    CS --> YOLO
-    YOLO --> DMS_Pipeline
-    YOLO --> OMS_Pipeline
-    DMS_Pipeline --> FSM
-    OMS_Pipeline --> FSM
-    FSM -- "Trigger Violation" --> CB
-    CB -- "Export Clip" --> DB
-    FSM --> DB
-    FSM & DMS_Pipeline & OMS_Pipeline -- "30 FPS Telemetry" --> WS_CLIENT
-    WS_CLIENT --> HUD & CARDS
+    subgraph Delivery ["4. Bảo mật & Dashboard (Next.js 15 / React 19 / TypeScript)"]
+        WS["WebSocket /ws/monitor (~30Hz)\n(One-time Ticket + Origin Allow-list)"]
+        API["Protected REST APIs & Signed Media URLs\n(Bearer Token + HMAC-SHA256 TTL 5p)"]
+        HUD["HTML5 Canvas 2D HUD + Zod Validation\nBiometric Cards | 5-Seat OMS | Forensics | Web Audio"]
+    end
+
+    CAM --> RING & HEALTH & JBUF
+    RING --> MP & YOLO_P
+    FILT & OCC & PHONE & HEALTH --> FSM
+    FSM -- "Mở / Đóng Episode" --> DB
+    FSM -- "Trigger ClipJob" --> REC
+    JBUF -- "Window [t-5s, t+5s]" --> REC
+    REC --> DB
+    RET --> DB
+    FSM & FILT & OCC & PHONE --> WS
+    DB --> API
+    WS & API --> HUD
 ```
 
 ---
 
 ## ✨ Tính năng Cốt lõi (Key Features)
 
-### 1. Driver Monitoring System (DMS)
-- **50 Facial Landmarks Topology**: Dựng lưới 50 điểm neo sinh trắc học theo giải phẫu khuôn mặt (lông mày, sống mũi, 2 mắt, vành môi ngoài & trong) bám theo cử động thời gian thực.
-- **EAR (Eye Aspect Ratio)**: Phân tích 6 điểm mi mắt trên và dưới. Phát hiện chớp mắt tự nhiên vs. nhắm mắt ngủ gật.
-- **Microsleep Detection**: Kích hoạt báo động khẩn cấp khi $EAR < 0.22$ kéo dài liên tục $\ge 1.5$ giây theo tiêu chuẩn Euro NCAP.
-- **MAR (Mouth Aspect Ratio)**: Đo độ mở của 8 điểm khoang môi trong để nhận diện ngáp ngủ kéo dài $\ge 1.2$ giây.
-- **3D Head Pose (Perspective-n-Point - PnP)**: Sử dụng ma trận góc quay Euler (Yaw, Pitch, Roll) phân rã qua `RQDecomp3x3` xác định chính xác góc nhìn tài xế:
-  - Quay đầu sang trái/phải $> 25^\circ \to$ Cảnh báo mất tập trung.
-  - Cúi đầu nhìn điện thoại $> 18^\circ \to$ Cảnh báo nhìn lệch hướng.
-- **PERCLOS 60s Sliding Window**: Tính tỷ lệ thời gian mắt nhắm trong cửa sổ trượt 60 giây gần nhất. Ngưỡng $\ge 15\%$ kích hoạt cảnh báo buồn ngủ mãn tính.
-- **Lọc mượt tín hiệu (EMA Filter)**: Chống rung nhiễu và nhảy góc đột ngột do ánh sáng.
+### 1. Driver Monitoring System (DMS — `backend/app/cv/dms.py`)
+- **MediaPipe FaceLandmarker:** Trích xuất **478 điểm 3D** và **52 Blendshapes** (`MAX_FACES = 3`), lọc đúng khuôn mặt tài xế theo `DRIVER_ROI` và diện tích lớn nhất, rút gọn thành **50 Anatomical Landmarks** gửi lên HUD.
+- **EAR & Microsleep:** Tính từ 6 điểm mi mắt trên/dưới mỗi mắt, củng cố bằng Blendshape `eyeBlinkLeft/Right` để chống méo góc nghiêng. Nhắm mắt liên tục $\ge 1.5\text{s}$ dưới ngưỡng (mặc định `0.22` hoặc ngưỡng cá nhân) $\to$ `CRITICAL (MICROSLEEP)`.
+- **MAR & Yawning:** Tính từ 8 điểm viền môi trong, củng cố bằng Blendshape `jawOpen`. Ngáp liên tục $\ge 1.2\text{s}$ $\to$ `WARNING (YAWN)`.
+- **3D Head Pose (`solvePnP` + `Rodrigues` + `RQDecomp3x3`):** Ước lượng góc Euler `(Yaw, Pitch, Roll)` từ 6 mốc giải phẫu 3D kèm xử lý gập nghiệm góc (`[-90°, 90°]`) và trừ bù góc lắp đặt camera. Quy ước thống nhất: `pitch < 0` là cúi đầu, `yaw > 0` là quay sang phải.
+- **Time-Weighted PERCLOS 60s:** Tính tỷ lệ thời gian nhắm mắt trên **RAW EAR** (không dùng EMA để tránh sai lệch chớp mắt ngắn), độc lập với biến động FPS, có **warmup 30s** và tự **reset sau 10s mất mặt**.
+- **Hiệu chuẩn cá nhân 5 giây (`calibration.py`):** Thực hiện trực tiếp trên luồng giám sát `/monitor`, lọc chớp mắt theo phân vị $P_{20}\text{–}P_{90}$ để đặt $\theta_{\text{EAR}} = \text{clamp}(0.75 \times \text{EAR}_{\text{baseline}}, 0.16, 0.28)$ và lưu góc gốc `(yaw_zero, pitch_zero)` vào SQLite.
 
-### 2. Occupant Monitoring System (OMS)
-- **Multi-Person Tracking**: Theo dõi đồng thời lên đến 5 người trong khoang xe qua 17 khớp xương COCO của YOLOv11-Pose.
-- **Cabin Seat Assignment**: Tự động gán vị trí ngồi: `driver` (ghế lái), `front_passenger` (ghế phụ trước), `rear_left`, `rear_center`, `rear_right` (hàng ghế sau).
-- **Phát hiện Dùng điện thoại (Biomechanical Phone Use)**: Nhận diện cử chỉ tay cầm điện thoại áp sát tai hoặc che miệng mà không cần cảm biến phụ trợ.
-- **Kiểm tra Dây an toàn**: Định vị dây chéo qua ngực và phát hiện hành khách không cài dây.
+### 2. Occupant Monitoring System (OMS — `oms.py` & `phone.py`)
+- **Multi-Person Pose & Driver Binding:** `YOLOv11n-Pose` (17 COCO keypoints) nhận `driver_hint` từ MediaPipe để gắn chính xác 1 tài xế và gán ghế cho hành khách (`front_passenger`, `rear_left`, `rear_center`, `rear_right`).
+- **Xác nhận Dùng điện thoại 2 tầng (Two-Stage Phone Confirmation):**
+  - *Tầng 1 (Proposal):* Phân tích tư thế cơ sinh học (tay áp tai, tay gần miệng, 2 tay nhắn tin trước ngực) + bộ đếm Hysteresis 6 frames.
+  - *Tầng 2 (Confirmation):* Chỉ khi Tầng 1 kích hoạt, mới cắt ô vuông ROI quanh tay chạy `YOLOv11n` (COCO class `67: cell phone`, trọng số kiểm tra **SHA-256**) mỗi `0.2s` với bộ nhớ che khuất `1.0s`. Giúp loại bỏ báo giả gãi đầu/uống nước mà **không tốn thêm CPU khi lái bình thường**.
+- **Kiểm tra Dây an toàn 3 điểm Quang học:** Lấy 20 điểm mẫu dọc đường chéo vai–hông theo hình học ghế LHD, đo tương phản mép kép theo phương pháp tuyến và lọc mượt theo thời gian (`UNBELTED` khi liên tục $\ge 3.0\text{s}$).
 
-### 3. Safety Finite State Machine (FSM)
-- **4 Cấp độ An toàn**:
-  - 🟢 **SAFE**: Trạng thái lái xe an toàn, tỉnh táo.
-  - 🟡 **WARNING**: Cảnh báo nhắc nhở (Ngáp ngủ $\ge 1.2$s, Nhìn lệch hướng $\ge 1.5$s, Hành khách chưa cài dây $\ge 3$s).
-  - 🔴 **CRITICAL**: Nguy hiểm cấp bách (Ngủ gật Microsleep $\ge 1.5$s, Dùng điện thoại $\ge 1.2$s, PERCLOS $\ge 15\%$).
-  - ⚪ **NO_FACE**: Mất dấu tài xế hoặc camera bị che khuất $\ge 2.0$s.
-- **Chống spam cảnh báo (Cooldown 4.0s)**: Loại bỏ báo động lặp lại liên tục trong cùng một đợt vi phạm.
+### 3. Safety FSM, Sức khỏe Camera & Hộp đen Bằng chứng
+- **Safety FSM 5 trạng thái (`fsm.py`):** `SAFE`, `WARNING`, `CRITICAL`, `NO_FACE` ($\ge 2.0\text{s}$), `CAMERA_FAULT` — quản lý sự kiện theo **Episode** (`episode_gap_sec = 3.0s`) để mỗi đợt vi phạm chỉ ghi đúng 1 bản ghi kèm thời điểm kết thúc (`ended_at`, `duration_sec`).
+- **Camera Health Monitor (`camera.py`):** Phát hiện mất tín hiệu (`> 1.5s`), ống kính bị che/quá tối (`std < 6.0` trong `2.0s`), và cảm biến đứng hình (so sánh exact hash `blake2b` trong `3.0s` — không nhận nhầm tài xế ngủ gật bất động thành lỗi camera).
+- **Hộp đen H.264 & Auto Retention (`recorder.py`, `retention.py`):** Đệm `JpegRingBuffer` trong RAM, mã hóa MP4 H.264 (`libx264`/`h264_mf`/`h264_nvenc`, `yuv420p`, `faststart`) ở background thread qua `PyAV`, lưu chuỗi telemetry ±5s vào SQLite và tự dọn dữ liệu cũ hơn 30 ngày / vượt trần 5GB.
 
-### 4. Hộp đen Bằng chứng số (Forensic Evidence Buffer)
-- Bộ nhớ đệm RAM tròn (Circular RAM Buffer) giữ sẵn 150 frames (5 giây gần nhất).
-- Khi có vi phạm an toàn, hệ thống tự động xuất clip MP4 (2.5 giây trước + 2.5 giây sau vi phạm) lưu vào `data/events/`.
-- Chụp kèm ảnh tĩnh độ nét cao (`data/snapshots/`) và ghi nhật ký chuỗi số liệu vi phạm (Telemetry Series) vào SQLite.
-
-### 5. Giao diện Giám sát Trực quan (Next.js Dashboard)
-- **Cabin HUD Canvas**: Vẽ phủ khung xương 17 keypoints và lưới 50 facial landmarks với màu sắc theo cấp độ an toàn.
-- **Chế độ Lật gương (Mirror Mode)**: Đảo chiều video ngang mô phỏng góc nhìn gương chiếu hậu xe hơi.
-- **Đồng bộ hóa 30Hz**: Chỉ báo trạng thái kết nối WebSocket thời gian thực (`Backend: 30Hz` vs `Chế độ mô phỏng`).
-- **Thang đo sinh trắc học trực quan**: EAR, MAR, PERCLOS, đồng hồ góc quay Yaw/Pitch/Roll.
+### 4. Bảo mật & Tách biệt Môi trường (`security.py`, `config.py`)
+- **REST API:** Yêu cầu `Authorization: Bearer <API_TOKEN>` (tự sinh token tạm khi chạy local nếu chưa đặt trong `.env`, so sánh chống timing-attack bằng `secrets.compare_digest`).
+- **WebSocket:** Kiểm tra `Origin` allow-list (chống CSWSH) + **One-time Ticket** (TTL 30s qua `POST /api/ws/ticket`), giới hạn số client, giới hạn kích thước tin nhắn và kiểm tra độ phân giải ảnh JPEG trước khi decode (chống decompression bomb).
+- **Forensic Media:** Phục vụ qua **HMAC-SHA256 Signed URLs** (TTL 5 phút, tên file UUID, kiểm tra Regex) thay vì `StaticFiles`.
+- **An toàn cấu hình:** Ngưỡng FSM ràng buộc chặt qua Pydantic v2 (`Field(ge=..., le=...)`), nguồn camera giới hạn chỉ số thiết bị cục bộ `0..9` (chống SSRF), mọi tính năng mô phỏng đều bị khóa sau cờ `DEMO_MODE=false`.
 
 ---
 
-## 💻 Yêu cầu Hệ thống (System Requirements)
+## 💻 Phần cứng: Môi trường Dev/Demo vs. Triển khai Thực tế (Hardware Strategy)
 
-| Tiêu chí | Cấu hình Tối thiểu | Cấu hình Khuyến nghị |
+Dự án tách bạch rõ giữa **môi trường phát triển/demo hiện tại** và **phần cứng mục tiêu khi đưa lên xe thực tế**:
+
+| Giai đoạn | Phần cứng / Camera | Vai trò & Đặc điểm |
 | :--- | :--- | :--- |
-| **Hệ điều hành** | Windows 10/11 (64-bit), Ubuntu 22.04 LTS, macOS | Windows 11 / Ubuntu 22.04 |
-| **Bộ vi xử lý (CPU)** | Intel Core i5 Gen 8 / AMD Ryzen 5 3600 (4 cores) | AMD Ryzen 5 5600H+ / Intel Core i7 11th+ (6+ cores) |
-| **Bộ nhớ RAM** | 8 GB RAM | 16 GB RAM DDR4/DDR5 |
-| **Card đồ họa (GPU)**| Chạy mượt trên **CPU** (Latency ~30ms với YOLO11n) | NVIDIA GTX 1650 / RTX 3050+ (CUDA 12+) |
-| **Camera** | Webcam USB 720p @ 30 FPS | Webcam USB 1080p @ 30 FPS hoặc IR Camera |
-| **Môi trường Code** | Python 3.10 – 3.12, Node.js 18.17+ | Python 3.12, Node.js 20 LTS |
+| **Hiện tại — Dev & Prototype** | Laptop / PC x86 (`AMD Ryzen 5` / `Intel Core`, 8–16 GB RAM, chạy CPU ~30 FPS) hoặc GPU rời `NVIDIA RTX` để train/benchmark + Webcam USB 640×480 @ 30fps | Tối ưu cho phát triển thuật toán, kiểm thử tự động, demo trực tiếp trên trình duyệt. *(Không dùng để gắn trực tiếp lên xe thương mại do TDP, kích thước, giá BOM và nhiệt độ khoang xe).* |
+| **Giai đoạn Pilot — Đội xe vận tải (Aftermarket)** | **NVIDIA Jetson Orin Nano** (TensorRT INT8) hoặc **Rockchip RK3588S / RV1126** (NPU 2–6 TOPS, VPU H.264 phần cứng, 3–15W, tản nhiệt thụ động) + Camera NIR 940nm | Thiết bị trên xe chỉ chạy suy luận + còi tại chỗ, đẩy clip H.264 & sự kiện qua 4G/LTE về **Cloud Fleet Portal** (ứng dụng Next.js Dashboard này). |
+| **Giai đoạn Production — Hãng xe (OEM)** | Automotive-grade SoC đạt chuẩn AEC-Q100 / ASIL-B (**TI TDA4VM / AM62A**, **Qualcomm Snapdragon Cockpit**, **NXP i.MX8M Plus**, 2–10W) + Camera **NIR 940nm Global Shutter** + **CAN-Bus** | Chạy runtime C++/NPU (INT8) độc lập với HMI, tích hợp tín hiệu tốc độ/số lùi từ CAN-Bus. |
+
+---
+
+## 🔬 Benchmark Thực tế trên Môi trường Dev (CPU-only)
+
+Đo kiểm trực tiếp với pipeline thật trên **AMD Ryzen 5 6600H (CPU), 16 GB RAM, Webcam 640×480 @ 30 FPS**:
+
+| Chỉ số | Giá trị đạt được | Mục tiêu Prototype |
+| :--- | :--- | :--- |
+| **Tốc độ khung hình (FPS)** | **30.0 FPS** (capped) | $\ge 25$ FPS |
+| **Độ trễ suy luận (Inference Latency)** | **28.4 – 32.2 ms / frame** | $\le 40$ ms |
+| **Mức chiếm dụng RAM** | **~350 MB** | $\le 1.0$ GB |
+| **Ghi đĩa khi lái bình thường** | **0 MB/s** (chỉ ghi khi FSM mở sự kiện) | Zero disk thrashing |
+| **Sai số góc đầu 3D (`solvePnP`)** | **$< 2.5^\circ$** | $< 5^\circ$ |
 
 ---
 
 ## 🚀 Hướng dẫn Cài đặt & Chạy Dự án (Quick Start)
 
-### Bước 1: Clone kho mã nguồn về máy
+### Yêu cầu môi trường
+- **Python 3.12** (khuyến nghị tạo virtualenv trong `backend/.venv`)
+- **Node.js 20 LTS+**
+- **Webcam USB** (hoặc webcam tích hợp laptop)
+
+### Bước 1: Clone dự án
 ```bash
 git clone https://github.com/Thanhchinn/CabinSense.git
 cd CabinSense
 ```
 
----
+### Bước 2: Chạy Backend (Edge AI FastAPI Server)
+```bash
+cd backend
+python -m venv .venv
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# Linux/macOS:
+# source .venv/bin/activate
 
-### Bước 2: Cài đặt và Chạy Backend (Edge AI Python)
+# Cài đặt thư viện (đã khóa version + SHA-256 hash):
+pip install --require-hashes -r requirements.txt
 
-1. **Mở một cửa sổ Terminal (PowerShell / Command Prompt / Bash):**
-   ```bash
-   # Di chuyển vào thư mục backend hoặc ở thư mục gốc
-   cd CabinSense
-   ```
+# Tải và kiểm tra SHA-256 cho 3 model weights (yolo11n-pose, yolo11n, face_landmarker):
+python scripts/download_weights.py
 
-2. **Cài đặt các thư viện cần thiết (nếu chưa có):**
-   ```bash
-   pip install -r backend/requirements.txt
-   ```
-   *Danh sách gói chính: `fastapi`, `uvicorn[standard]`, `websockets`, `opencv-python`, `ultralytics`, `numpy`, `scipy`, `pydantic`.*
+# Khởi chạy server (mặc định bind 127.0.0.1:8000):
+python run_server.py
+```
 
-3. **Khởi chạy máy chủ Backend:**
-   ```bash
-   python backend/run_server.py
-   ```
+> **Lưu ý về mã truy cập (`API_TOKEN`):** Nếu chưa tạo `backend/.env`, server sẽ tự sinh một mã truy cập tạm và in ra màn hình console lúc khởi động. Nhập mã này trên giao diện Dashboard hoặc cấu hình cố định `API_TOKEN=...` trong `backend/.env` (tham khảo `backend/.env.example`).
 
-   **Dấu hiệu chạy thành công:**
-   ```text
-   ============================================================
-     CabinGuard AI - Edge AI Driver & Occupant Monitoring Server
-     Running on: http://localhost:8000
-     WebSocket:  ws://localhost:8000/ws/monitor
-     API Docs:   http://localhost:8000/docs
-   ============================================================
-   [CabinGuard AI] Initializing Edge AI Server...
-   [CabinGuard AI] Loading YOLOv11-Pose from backend/weights/yolo11n-pose.pt...
-   [CabinGuard AI] Model warmed up successfully!
-   [CabinGuard AI] Starting CameraStream on index 0...
-   [CameraStream] Opened source 0 at 640x480
-   INFO:     Uvicorn running on http://0.0.0.0:8000
-   ```
+### Bước 3: Chạy Frontend (Next.js 15 Dashboard)
+Mở terminal thứ hai:
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Truy cập **[http://localhost:3000/monitor](http://localhost:3000/monitor)** (và tài liệu API tại **[http://localhost:8000/docs](http://localhost:8000/docs)**).
 
 ---
 
-### Bước 3: Cài đặt và Chạy Frontend (Next.js Dashboard)
+## 🧪 Kiểm thử & Đánh giá (Testing & Evaluation)
 
-1. **Mở thêm một cửa sổ Terminal thứ hai:**
-   ```bash
-   cd CabinSense/frontend
-   ```
+Dự án tích hợp bộ kiểm thử tự động chạy hoàn toàn cục bộ (**0 chi phí**, không cần camera vật lý):
 
-2. **Cài đặt các gói npm:**
-   ```bash
-   npm install
-   ```
+```bash
+# 1. Backend: 121 unit & integration tests (FSM, CV geometry, Phone confirmation, Camera lifecycle, H.264 Evidence, Security)
+cd backend
+pytest
 
-3. **Khởi chạy máy chủ phát triển:**
-   ```bash
-   npm run dev
-   ```
+# 2. Frontend: 20 unit & contract tests (Zod API/WS schemas, telemetry logic)
+cd ../frontend
+npm test
 
-   **Dấu hiệu chạy thành công:**
-   ```text
-   ▲ Next.js 14.x.x
-   - Local:        http://localhost:3000
-   - Network:      http://...:3000
-   ✓ Ready in 1500ms
-   ```
+# 3. Golden-Video Evaluation (phát lại video chuẩn qua pipeline thật theo VideoClock, đo Recall & False Alarms/giờ)
+cd ../backend
+python evals/run_eval.py
+```
+
+*(Chi tiết kịch bản quay và định dạng nhãn 13 tình huống xem tại `backend/evals/golden/README.md`.)*
 
 ---
 
-### Bước 4: Mở Trình duyệt và Trải nghiệm
-
-Mở trình duyệt (Chrome, Edge) và truy cập:
-👉 **[http://localhost:3000/monitor](http://localhost:3000/monitor)**
-
-1. **Quan sát HUD:**
-   - Bạn sẽ thấy góc trên HUD hiển thị huy hiệu xanh: **`Backend: 30Hz`** (kết nối trực tiếp với Python AI Engine).
-   - Lưới **50 điểm Facial Landmarks** màu xanh/vàng/đỏ bám theo mắt, mũi, miệng của bạn.
-   - Nút **"Lật gương"** (Mirror Mode) để lật chiều camera theo ý muốn.
-
-2. **Thử nghiệm các tình huống an toàn:**
-   - 😴 **Thử nhắm mắt trong 1.5 giây:** Còi cảnh báo kích hoạt, trạng thái chuyển sang **`CRITICAL: Ngủ gật nguy hiểm!`**, và đoạn video MP4 5 giây tự động được lưu vào `data/events/MICROSLEEP_*.mp4`.
-   - 👀 **Thử quay mặt sang trái/phải hoặc cúi gầm mặt quá 1.5 giây:** Hệ thống cảnh báo màu vàng **`WARNING: Mất tập trung! Nhìn lệch hướng`**.
-   - 📱 **Thử đưa tay lên tai giả vờ nghe điện thoại:** Hệ thống nhận diện tư thế và phát cảnh báo **`CRITICAL: Sử dụng điện thoại khi lái xe`**.
-
-3. **Xem Bằng chứng & Tài liệu API:**
-   - Xem tài liệu Swagger API tại: **[http://localhost:8000/docs](http://localhost:8000/docs)**
-   - Xem danh sách sự kiện vi phạm đã lưu: **[http://localhost:8000/api/events](http://localhost:8000/api/events)**
-   - Thư mục chứa video clip MP4: `data/events/`
-   - Thư mục chứa ảnh tĩnh snapshot: `data/snapshots/`
-
----
-
-## 📂 Cấu trúc Thư mục Dự án (Project Structure)
+## 📂 Cấu trúc Thư mục Dự án
 
 ```text
 CabinSense/
-├── backend/                        # Máy chủ Edge AI Python (FastAPI + YOLOv11)
+├── backend/                          # Edge AI Server (Python 3.12 + FastAPI)
 │   ├── app/
+│   │   ├── config.py                 # Pydantic-settings cấu hình & ràng buộc an toàn
+│   │   ├── security.py               # Bearer Auth, One-time WS Ticket, Origin Check, HMAC Signed URLs
+│   │   ├── database.py               # SQLite Manager (UTC ISO-8601, migration, retention queries)
+│   │   ├── main.py                   # FastAPI app, REST APIs, WebSocket /ws/monitor
 │   │   ├── core/
-│   │   │   ├── camera.py           # Threaded Video Capture, Drop-Oldest, Circular RAM Buffer
-│   │   │   └── fsm.py              # Safety Finite State Machine (Euro NCAP rules)
-│   │   ├── cv/
-│   │   │   ├── dms.py              # 50 Landmarks, EAR, MAR, 3D Head Pose (solvePnP), PERCLOS
-│   │   │   └── oms.py              # 17 Keypoints, Seat Assignment, Biomechanical Phone Check
-│   │   ├── database.py             # Quản lý cơ sở dữ liệu SQLite (cabinguard.db)
-│   │   └── main.py                 # FastAPI app, WebSocket /ws/monitor, REST APIs
-│   ├── weights/
-│   │   └── yolo11n-pose.pt         # Trọng số mô hình YOLOv11n-Pose
-│   ├── requirements.txt            # Danh sách thư viện Python
-│   ├── run_server.py               # Script khởi chạy máy chủ backend
-│   └── test_stream.py              # Script kiểm tra luồng WebSocket độc lập
-├── frontend/                       # Bảng điều khiển Web Next.js 14
-│   ├── app/
-│   │   ├── monitor/page.tsx        # Màn hình Giám sát trực tiếp (HUD + Live AI Telemetry)
-│   │   ├── events/page.tsx         # Màn hình Nhật ký Sự kiện vi phạm
-│   │   ├── events/[id]/page.tsx    # Xem chi tiết video bằng chứng 5s & đồ thị Telemetry
-│   │   ├── calibration/page.tsx    # Màn hình Hiệu chuẩn baseline sinh trắc tài xế
-│   │   ├── settings/page.tsx       # Màn hình Cài đặt ngưỡng cảnh báo & phần cứng
-│   │   ├── pipeline/page.tsx       # Màn hình Kiến trúc Pipeline & Chẩn đoán AI
-│   │   ├── benchmark/page.tsx      # Màn hình Đo kiểm hiệu năng (FPS, Latency, CPU/GPU)
-│   │   └── upload/page.tsx         # Màn hình Tải video ngoại tuyến để phân tích
-│   ├── components/
-│   │   ├── CabinHudCanvas.tsx      # Canvas vẽ 50 Landmarks, 17 Keypoints, Bounding Box
-│   │   └── TopNavbar.tsx           # Thanh điều hướng trên cùng
-│   ├── lib/
-│   │   ├── cabinguard-logic.ts     # TypeScript Interfaces & Telemetry data contracts
-│   │   └── cabinguard-context.tsx  # React Context quản lý trạng thái hệ thống
-│   └── package.json
-├── data/
-│   ├── events/                     # Thư mục lưu các file MP4 bằng chứng 5 giây vi phạm
-│   ├── snapshots/                  # Thư mục lưu ảnh JPG độ phân giải cao tại thời điểm vi phạm
-│   └── cabinguard.db               # Database SQLite lưu cấu hình & lịch sử sự kiện
-├── DANH_GIA_CHI_TIET_DU_AN_CABINGUARD_AI.md              # Báo cáo đánh giá khả thi & Euro NCAP
-├── PHAN_TICH_CHI_TIET_LUONG_VA_DIEM_MANH_YEU_CAC_TRANG.md # Đánh giá chi tiết 9 màn hình chức năng
-├── LuongHD.md                      # Đặc tả kỹ thuật và yêu cầu thuật toán gốc
-├── .gitignore
+│   │   │   ├── camera.py             # CameraStream (Drop-Oldest N=2), JpegRingBuffer, CameraHealthMonitor
+│   │   │   ├── pipeline.py           # PipelineSession (per-client) & SharedCameraPipeline (shared)
+│   │   │   ├── fsm.py                # SafetyFSM (5 states, Episode-based deduplication)
+│   │   │   ├── calibration.py        # Hiệu chuẩn 5s (P20-P90 EAR baseline + pose zeros)
+│   │   │   ├── recorder.py           # ClipRecorder background thread (PyAV H.264 MP4)
+│   │   │   └── retention.py          # Chính sách tự động dọn sự kiện & media theo ngày/dung lượng
+│   │   └── cv/
+│   │       ├── dms.py                # MediaPipe FaceLandmarker, EAR/MAR, solvePnP 3D Pose, PERCLOS
+│   │       ├── oms.py                # YOLOv11n-Pose OMS, 5-seat mapping, Pose Cue, Optical Seatbelt
+│   │       └── phone.py              # Two-stage YOLOv11n PhoneConfirmer (ROI crop + SHA-256 verify)
+│   ├── evals/                        # Golden-Video Evaluation harness & 13 template labels
+│   ├── scripts/
+│   │   └── download_weights.py       # Script tự tải & xác thực SHA-256 cho 3 model weights
+│   ├── tests/                        # 121 pytest tests
+│   ├── weights/                      # Model weights cục bộ (gitignored, tải bằng download_weights.py)
+│   ├── requirements.in / .txt        # Dependencies khóa phiên bản & hash
+│   └── run_server.py                 # Entrypoint Uvicorn
+├── frontend/                         # Next.js 15 + React 19 + TypeScript Dashboard
+│   ├── app/                          # 9 màn hình: /, /monitor, /events, /events/[id], /calibration,
+│   │                                 # /settings, /pipeline, /benchmark, /upload
+│   ├── components/                   # CabinHudCanvas.tsx (HUD 2D), TopNavbar, LandingView, PipelineView
+│   ├── lib/                          # api-client.ts (Zod contracts), cabinguard-context, logic, auth-token
+│   └── __tests__/                    # 20 Vitest tests
+├── data/                             # Lưu trữ cục bộ (gitignored): events/*.mp4, snapshots/*.jpg, cabinguard.db
 └── README.md
 ```
 
 ---
 
-## 📡 Danh mục REST API & WebSocket
+## 📡 Danh mục API & WebSocket Chính
 
-| Phương thức | Đường dẫn Endpoint | Mô tả chức năng |
+*Tất cả endpoint `/api/*` yêu cầu `Authorization: Bearer <API_TOKEN>` (trừ `/health` và `/api/media/*` dùng chữ ký HMAC).*
+
+| Phương thức | Endpoint | Mô tả |
 | :--- | :--- | :--- |
-| `WS` | `/ws/monitor` | Luồng WebSocket truyền dữ liệu Telemetry tốc độ cao (~30 FPS) |
-| `GET` | `/api/system/status` | Kiểm tra tình trạng phần cứng, FPS, độ trễ suy luận và camera |
-| `GET` | `/api/settings` | Lấy danh sách cấu hình ngưỡng an toàn hiện tại |
-| `PUT` | `/api/settings` | Cập nhật ngưỡng an toàn (EAR, MAR, PERCLOS, góc Yaw/Pitch) |
-| `GET` | `/api/events` | Lấy danh sách các sự kiện vi phạm an toàn đã ghi nhận trong SQLite |
-| `GET` | `/api/events/{id}` | Lấy chi tiết 1 sự kiện kèm chuỗi telemetry -2500ms đến +2500ms |
-| `POST` | `/api/calibration/apply` | Áp dụng hồ sơ hiệu chuẩn cá nhân hóa cho tài xế |
-| `POST` | `/api/camera/source` | Chuyển đổi nguồn camera (Webcam index hoặc file video test) |
-| `GET` | `/data/events/{file}` | Phát lại video clip MP4 5 giây bằng chứng |
-| `GET` | `/data/snapshots/{file}` | Xem ảnh snapshot tại thời điểm xảy ra sự kiện |
+| `GET` | `/health` | Public liveness probe (không lộ thông tin camera/tài xế) |
+| `POST` | `/api/ws/ticket` | Cấp one-time ticket (TTL 30s) để mở WebSocket |
+| `WS` | `/ws/monitor?ticket=...` | Luồng Telemetry ~30Hz + lệnh hiệu chuẩn trực tiếp (`{"action": "calibrate"}`) |
+| `GET` | `/api/system/status` | Trạng thái camera, FPS, độ trễ, số client, trạng thái tài xế |
+| `POST` | `/api/camera/start` \| `stop` \| `source` | Điều khiển vòng đời camera On-Demand và đổi device index (`0..9`) |
+| `GET` \| `PUT` | `/api/settings` | Đọc / cập nhật ngưỡng an toàn (có ràng buộc biên Pydantic v2) |
+| `GET` | `/api/events` \| `/api/events/{id}` | Danh sách & chi tiết hồ sơ sự kiện kèm chuỗi telemetry và Signed Media URLs |
+| `GET` | `/api/media/{events\|snapshots}/{file}` | Phục vụ clip MP4 / ảnh snapshot qua HMAC-SHA256 Signed URL (TTL 5 phút) |
+| `POST` | `/api/calibration/apply` | Lưu và áp dụng hồ sơ hiệu chuẩn cá nhân hóa |
 
 ---
 
-## 🔬 Benchmark Hiệu năng Thực tế (Hardware Benchmark)
+## 🗺️ Lộ trình Phát triển Tiếp theo (Roadmap)
 
-Được đo kiểm trực tiếp trên máy tính thử nghiệm:
-- **CPU**: AMD Ryzen 5 6600H (6 Cores, 12 Threads, up to 4.5 GHz)
-- **RAM**: 16 GB DDR5
-- **Camera**: USB Webcam 640x480 @ 30 FPS
-
-| Chỉ số Đo lường | Giá trị Đạt được | Tiêu chuẩn Đặt ra | Trạng thái |
-| :--- | :--- | :--- | :--- |
-| **Tốc độ Khung hình (Framerate)** | **30.0 FPS** (Capped) | $\ge 25$ FPS | ✅ Đạt xuất sắc |
-| **Độ trễ Suy luận AI (Latency)** | **28.4 ms – 32.2 ms** | $\le 40$ ms | ✅ Thời gian thực |
-| **Mức chiếm dụng RAM** | ~350 MB | $\le 1.0$ GB | ✅ Siêu nhẹ |
-| **Tần suất ghi đĩa** | 0 MB/s (Chỉ ghi khi có sự kiện vi phạm) | Zero disk thrashing | ✅ Bảo vệ ổ cứng |
-| **Độ chính xác Head Pose** | Sai số $< 2.5^\circ$ (solvePnP + RQDecomp) | Sai số $< 5^\circ$ | ✅ Độ tin cậy cao |
+- [x] **Core Edge AI Pipeline:** MediaPipe DMS + YOLOv11n-Pose OMS + Two-Stage YOLOv11n Phone Confirmation + Safety FSM + H.264 Blackbox + 5s Live Calibration.
+- [x] **Security & Quality Gate:** Bearer/WS-Ticket/HMAC Media, Anti-DoS/SSRF, Auto Retention, 141 Automated Tests, Golden-Video Eval harness.
+- [ ] **Đo kiểm thực địa (Golden Videos):** Quay trọn bộ 13 kịch bản thực tế (ngày/đêm/đeo kính) đạt mục tiêu Recall $\ge 90\%$, báo giả $\le 1\text{ lần/giờ}$.
+- [ ] **Nâng cấp CV Production:** Huấn luyện classifier nhẹ (MobileNetV3/ShuffleNet) thay thế heuristic dây an toàn quang học; tích hợp multi-object tracker (ByteTrack) giữ `track_id` ổn định xuyên frame.
+- [ ] **Triển khai Edge Hardware thật:** Export ONNX / TensorRT INT8 chạy trên **Jetson Orin Nano / Rockchip RK3588**, tích hợp camera **NIR 940nm** và đọc vận tốc/số lùi từ **CAN-Bus**; chuyển backbone sang giấy phép thương mại thân thiện (Apache-2.0/MIT) khi thương mại hóa.
 
 ---
 
-## 👥 Tác giả & Đóng góp (Authors)
-- **Dự án**: CabinGuard AI (CabinSense) - In-Cabin Safety Monitoring
-- **Repository**: [https://github.com/Thanhchinn/CabinSense.git](https://github.com/Thanhchinn/CabinSense.git)
-- **Tác giả**: [Thanhchinn](https://github.com/Thanhchinn)
+## 👤 Tác giả
 
----
-*Dự án được xây dựng và phát triển với mục tiêu nâng cao an toàn giao thông thông minh, ứng dụng thị giác máy tính biên giải quyết bài toán buồn ngủ và mất tập trung khi lái xe.*
+- **Dự án:** CabinGuard AI (CabinSense)
+- **Repository:** [https://github.com/Thanhchinn/CabinSense](https://github.com/Thanhchinn/CabinSense)
+- **Tác giả:** [Thanhchinn](https://github.com/Thanhchinn)

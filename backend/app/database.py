@@ -209,6 +209,16 @@ class DatabaseManager:
 
             return event_id
 
+    def add_telemetry_series(self, event_id: int, points: list[dict[str, Any]]):
+        """Stores the per-frame curve around an event; t_offset_ms is relative to the event start."""
+        if not points:
+            return
+        with self._get_connection() as conn:
+            conn.executemany(
+                "INSERT INTO event_telemetry_series (event_id, t_offset_ms, ear, mar, yaw, pitch) VALUES (?, ?, ?, ?, ?, ?)",
+                [(event_id, p["t_offset_ms"], p.get("ear"), p.get("mar"), p.get("yaw"), p.get("pitch")) for p in points],
+            )
+
     def get_events(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         with self._get_connection() as conn:
             rows = conn.execute("""

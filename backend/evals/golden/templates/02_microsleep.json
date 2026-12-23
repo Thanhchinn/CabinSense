@@ -1,0 +1,12 @@
+{
+  "video": "02_microsleep.mp4",
+  "description": "Giây 5: nhắm mắt 2,5 giây rồi mở",
+  "expected_events": [
+    {
+      "type": "MICROSLEEP",
+      "start_sec": 5.0,
+      "max_delay_sec": 3.0
+    }
+  ],
+  "ignore_events": []
+}

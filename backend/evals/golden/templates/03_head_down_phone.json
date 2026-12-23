@@ -1,0 +1,12 @@
+{
+  "video": "03_head_down_phone.mp4",
+  "description": "Giây 5: cúi đầu ~30° nhìn xuống đùi 4 giây",
+  "expected_events": [
+    {
+      "type": "DISTRACTION",
+      "start_sec": 5.0,
+      "max_delay_sec": 3.5
+    }
+  ],
+  "ignore_events": []
+}

@@ -1,0 +1,12 @@
+{
+  "video": "12_cover_camera.mp4",
+  "description": "Giây 5: lấy tay che kín camera 4 giây",
+  "expected_events": [
+    {
+      "type": "CAMERA_FAULT",
+      "start_sec": 5.0,
+      "max_delay_sec": 3.0
+    }
+  ],
+  "ignore_events": []
+}

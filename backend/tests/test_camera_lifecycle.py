@@ -181,6 +181,53 @@ class TestLiveCalibration(CameraTestCase):
             self.assertEqual(main_module.pose_zeros, (0.0, 0.0))
 
 
+class TestEventTelemetrySeries(CameraTestCase):
+    def setUp(self):
+        super().setUp()
+        from app.config import settings
+        self._settings = settings
+        self._orig = (settings.clip_pre_sec, settings.clip_post_sec)
+        settings.clip_pre_sec, settings.clip_post_sec = 1.0, 0.5
+
+    def tearDown(self):
+        self._settings.clip_pre_sec, self._settings.clip_post_sec = self._orig
+        super().tearDown()
+
+    def test_real_curve_is_stored_around_the_event(self):
+        with TestClient(app) as client:
+            with self._connect(client, "server") as ws:
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if (ws.receive_json().get("state") or {}).get("code") == "NO_FACE":
+                        break
+                # keep the stream going through the post-roll so the window is complete
+                end = time.monotonic() + 1.5
+                while time.monotonic() < end:
+                    ws.receive_json()
+
+            event = None
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                events = client.get("/api/events", headers=AUTH).json()
+                if events:
+                    event = client.get(f"/api/events/{events[0]['id']}", headers=AUTH).json()
+                    if event["telemetry_series"]:
+                        break
+                time.sleep(0.1)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event["event_type"], "NO_FACE")
+        series = event["telemetry_series"]
+        self.assertGreater(len(series), 5)
+        offsets = [p["t_offset_ms"] for p in series]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertLess(offsets[0], 0, "pre-event samples must be included")
+        self.assertGreater(offsets[-1], 0, "post-event samples must be included")
+        # No face in the fake camera: values are missing, never a fake EAR of 0
+        self.assertTrue(all(p["ear"] is None for p in series))
+        self.assertIn("ear_threshold", event["metrics"])
+
+
 class TestUtcTimestamps(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

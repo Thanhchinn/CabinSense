@@ -30,6 +30,7 @@ import threading
 import numpy as np
 import cv2
 from datetime import datetime
+from collections.abc import Callable
 from typing import Any, Annotated, Literal
 from contextlib import asynccontextmanager
 
@@ -58,6 +59,7 @@ from app.core.calibration import (
 )
 from app.core.camera import CameraHealthMonitor, CameraStream, JpegRingBuffer
 from app.core.pipeline import PipelineSession, SharedCameraPipeline, state_payload
+from app.cv.phone import YoloPhoneDetector, load_phone_detector
 from app.core.recorder import ClipJob, ClipRecorder
 from app.core.retention import run_retention
 from app.database import DatabaseManager, utc_now
@@ -107,6 +109,8 @@ active_clients = 0
 camera_viewers = 0
 model: YOLO | None = None
 model_lock = threading.Lock()
+# COCO detector that confirms phone use (None = phone events disabled rather than guessed)
+phone_detector: YoloPhoneDetector | None = None
 current_engine: str = "PyTorch FP32"
 # Thresholds applied to every pipeline session (new and running)
 fsm_thresholds: dict[str, float] = {}
@@ -118,6 +122,9 @@ sessions_lock = threading.Lock()
 live_sessions: set[PipelineSession] = set()
 shared_camera_pipeline: SharedCameraPipeline | None = None
 clip_recorder: ClipRecorder | None = None
+# Deferred jobs (event telemetry written after the post-roll); cancelled on shutdown
+pending_timers: set[threading.Timer] = set()
+pending_timers_lock = threading.Lock()
 
 # Performance metrics
 global_stats = {
@@ -129,7 +136,10 @@ global_stats = {
 
 
 def new_session() -> PipelineSession:
-    session = PipelineSession(model, model_lock, dict(fsm_thresholds), pose_zeros, settings.driver_roi_rect)
+    session = PipelineSession(
+        model, model_lock, dict(fsm_thresholds), pose_zeros, settings.driver_roi_rect,
+        phone_detector=phone_detector,
+    )
     with sessions_lock:
         live_sessions.add(session)
     return session
@@ -175,7 +185,10 @@ def get_shared_camera_pipeline() -> SharedCameraPipeline:
     global shared_camera_pipeline
     with sessions_lock:
         if shared_camera_pipeline is None:
-            session = PipelineSession(model, model_lock, dict(fsm_thresholds), pose_zeros, settings.driver_roi_rect)
+            session = PipelineSession(
+        model, model_lock, dict(fsm_thresholds), pose_zeros, settings.driver_roi_rect,
+        phone_detector=phone_detector,
+    )
             live_sessions.add(session)
             shared_camera_pipeline = SharedCameraPipeline(session)
         return shared_camera_pipeline
@@ -227,7 +240,7 @@ async def retention_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global model, camera_source, clip_recorder, shared_camera_pipeline, pose_zeros
+    global model, camera_source, clip_recorder, shared_camera_pipeline, pose_zeros, phone_detector
     print("[CabinGuard AI] Initializing Edge AI Server...", flush=True)
     if settings.demo_mode:
         print("[CabinGuard AI] DEMO_MODE is ON: simulated features enabled - NOT for real monitoring.", flush=True)
@@ -248,6 +261,7 @@ async def lifespan(app: FastAPI):
         model = YOLO(WEIGHTS_PATH)
         model(np.zeros((320, 320, 3), dtype=np.uint8), imgsz=320, verbose=False)
         print("[CabinGuard AI] Model warmed up successfully!", flush=True)
+        phone_detector = load_phone_detector(threading.Lock())
     else:
         print(f"[CabinGuard AI] ERROR: Model file not found at {WEIGHTS_PATH}", flush=True)
 
@@ -263,6 +277,10 @@ async def lifespan(app: FastAPI):
     yield
 
     retention_task.cancel()
+    with pending_timers_lock:
+        for timer in pending_timers:
+            timer.cancel()
+        pending_timers.clear()
     stop_camera()
     clip_recorder.stop()
     with sessions_lock:
@@ -803,10 +821,12 @@ app.include_router(protected)
 
 # --- Event recording: one DB event per FSM episode, evidence clip encoded in the background ---
 
-def _event_metrics(raw: dict[str, Any] | None) -> dict[str, Any]:
+def _event_metrics(raw: dict[str, Any] | None, ear_threshold: float) -> dict[str, Any]:
     if not raw:
-        return {}
+        return {"ear_threshold": ear_threshold}
     return {
+        # Threshold in force when the event happened: the event page draws it on the EAR curve
+        "ear_threshold": ear_threshold,
         "ear": round(raw["ear"], 3), "mar": round(raw["mar"], 3), "perclos": round(raw["perclos"], 3),
         "yaw": round(raw["yaw"], 1), "pitch": round(raw["pitch"], 1), "roll": round(raw["roll"], 1),
         "occupants_count": raw["occupants"], "phone_detected": raw["phone"],
@@ -831,7 +851,7 @@ def _open_event(
         event_type=fsm_res["event_type"],
         severity=fsm_res["severity"],
         reason=fsm_res["reason"],
-        metrics=_event_metrics(raw),
+        metrics=_event_metrics(raw, session.fsm.ear_threshold),
         video_clip_path=None,
         snapshot_path=snapshot_path,
     )
@@ -851,7 +871,33 @@ def _open_event(
             output_path=os.path.join(EVENTS_DIR, clip_filename),
             on_done=on_clip_done,
         ))
+    _schedule_after(settings.clip_post_sec, _store_event_telemetry, event_id, session, event_time)
     print(f"[CabinGuard AI] Event #{event_id} {fsm_res['event_type']} opened", flush=True)
+
+
+def _store_event_telemetry(event_id: int, session: PipelineSession, event_time: float):
+    """Runs once the post-roll is over: persists the curve from -pre to +post seconds around the event."""
+    samples = session.telemetry.window(event_time - settings.clip_pre_sec, event_time + settings.clip_post_sec)
+    db.add_telemetry_series(event_id, [
+        {"t_offset_ms": int(round((s.t - event_time) * 1000)), "ear": s.ear, "mar": s.mar, "yaw": s.yaw, "pitch": s.pitch}
+        for s in samples
+    ])
+
+
+def _schedule_after(delay_sec: float, fn: Callable[..., None], *args: Any):
+    def run():
+        with pending_timers_lock:
+            pending_timers.discard(timer)
+        try:
+            fn(*args)
+        except Exception as e:
+            print(f"[CabinGuard AI] Deferred task {fn.__name__} failed: {e}", flush=True)
+
+    timer = threading.Timer(delay_sec, run)
+    timer.daemon = True
+    with pending_timers_lock:
+        pending_timers.add(timer)
+    timer.start()
 
 
 def handle_fsm_events(
@@ -1170,7 +1216,7 @@ async def monitor_telemetry_ws(
 
             if fresh and (fsm_res["should_trigger_event"] or fsm_res["episode_closed"]):
                 await asyncio.to_thread(
-                    handle_fsm_events, session, fsm_res, raw, frame, evidence, time.monotonic()
+                    handle_fsm_events, session, fsm_res, raw, frame, evidence, session.clock()
                 )
 
             # Only encode JPEG back if client did not supply the frame (to save CPU & bandwidth)

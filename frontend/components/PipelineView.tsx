@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import {
   GitBranch,
   Calculator,
-  EyeOff,
+  ShieldAlert,
   ShieldCheck,
   ArrowRight,
   Layers,
@@ -18,7 +18,7 @@ interface PipelineStageNode {
   subtitle: string;
   inputTensor: string;
   outputTensor: string;
-  latencyTrt: string;
+  latencyLabel: string;
   description: string;
   relatedModels: string[];
 }
@@ -26,102 +26,93 @@ interface PipelineStageNode {
 const PIPELINE_NODES: PipelineStageNode[] = [
   {
     id: 'input',
-    stepLabel: 'Nguồn Đầu Vào',
-    title: 'Luồng Video (30 FPS)',
-    subtitle: 'IR / RGB Cabin Stream 1280x720',
-    inputTensor: 'Raw Frame [1280, 720, 3] uint8',
-    outputTensor: 'Normalized Tensor [B, 3, 640, 640] FP16',
-    latencyTrt: '0.6 ms (CUDA Letterbox + Normalize)',
+    stepLabel: '1. Capture & Health',
+    title: 'CameraStream + Health',
+    subtitle: 'Drop-Oldest N=2 & JpegRingBuffer RAM',
+    inputTensor: 'Webcam BGR [480, 640, 3] @ 30 FPS',
+    outputTensor: 'Latest Frame + JPEG Q=80 Ring + HealthStatus',
+    latencyLabel: '~1.0 ms (Thread riêng)',
     description:
-      'Thu nhận luồng hình ảnh từ camera hồng ngoại (IR) hoặc RGB góc rộng trong cabin, chuẩn hóa kích thước 640x640 trên GPU.',
+      'Đọc camera On-Demand trên thread nền với Drop-Oldest RingBuffer (N=2) chống trễ tích lũy FIFO, đệm JPEG Q=80 trong RAM (nhẹ gấp 10–20× raw frame) và giám sát lỗi camera (mất tín hiệu, che ống kính, đứng hình bằng hash blake2b).',
     relatedModels: [],
   },
   {
     id: 'stage1',
-    stepLabel: 'Tầng 1: Detection & Track',
-    title: 'YOLOv11n + ByteTrack',
-    subtitle: 'Phát hiện người, mặt, điện thoại & giữ Track ID',
-    inputTensor: '[B, 3, 640, 640] FP16',
-    outputTensor: 'Boxes [N, 6] (x1, y1, x2, y2, conf, cls_id) + TrackID',
-    latencyTrt: '3.8 ms',
+    stepLabel: '2. DMS Engine',
+    title: 'MediaPipe FaceLandmarker',
+    subtitle: '478 3D Landmarks + 52 Blendshapes → 50 pts',
+    inputTensor: 'RGB Frame [480, 640, 3] (MAX_FACES=3)',
+    outputTensor: '50 Landmarks + EAR/MAR/PERCLOS + 3D Pose + driver_hint',
+    latencyLabel: '~10–14 ms (CPU)',
     description:
-      'Phát hiện đồng thời toàn bộ hành khách trong khoang xe, vùng khuôn mặt tài xế và vật thể nguy hiểm (điện thoại), gán ID cố định qua từng frame bằng ByteTrack.',
-    relatedModels: ['YOLOv11n-Cabin', 'YOLOv11n-Pose'],
+      'Chọn khuôn mặt tài xế lớn nhất trong DRIVER_ROI, tính EAR/MAR tăng cường bằng Blendshapes, ước lượng góc đầu 3D (solvePnP + RQDecomp3x3), lọc EMA, tính PERCLOS 60s theo trọng số thời gian (từ RAW EAR) và truyền driver_hint sang OMS.',
+    relatedModels: ['MediaPipe FaceLandmarker'],
   },
   {
     id: 'stage2',
-    stepLabel: 'Tầng 2: Landmarks & Pose',
-    title: '50 Facial Landmarks + 17 COCO Kpts',
-    subtitle: 'Trích xuất điểm mốc mặt DMS & khung xương OMS',
-    inputTensor: 'Face Crop [B, 3, 112, 112] | Body Crop [B, 3, 256, 192]',
-    outputTensor: 'Face [B, 50, 3] (x, y, conf) | Pose [B, 17, 3] (x, y, v)',
-    latencyTrt: '4.1 ms',
+    stepLabel: '3. OMS Engine',
+    title: 'YOLOv11n-Pose (17 Kpts)',
+    subtitle: 'Driver Binding, 5-Seat Map & Seatbelt',
+    inputTensor: 'Resized Frame [1, 3, 320, 320] FP32',
+    outputTensor: 'Person Bboxes + [N, 17, 3] Keypoints + Pose Cue',
+    latencyLabel: '~14–18 ms (CPU)',
     description:
-      'Trích xuất 50 điểm mốc khuôn mặt tài xế (6 điểm mắt EAR, 8 điểm môi MAR, chóp mũi PnP) và 17 khớp xương COCO cho từng hành khách kèm cờ che khuất v ∈ {0,1,2}.',
-    relatedModels: ['PFLD-50-DMS', 'YOLOv11n-Pose'],
+      'Phát hiện đa người trong khoang xe, dùng driver_hint gắn chính xác 1 tài xế, phân vùng 5 vị trí ghế, kiểm tra dây an toàn 3 điểm quang học dọc đường chéo vai–hông và phát hiện tư thế cầm điện thoại Tầng 1 kèm Hysteresis 6 frames.',
+    relatedModels: ['YOLOv11n-Pose'],
   },
   {
     id: 'stage3',
-    stepLabel: 'Tầng 3: Phân Loại Hành Vi Kép',
-    title: 'Hình Học EAR/MAR + ST-GCN / PoseC3D',
-    subtitle: 'Kết hợp luật toán học & học sâu chuỗi thời gian T frames',
-    inputTensor: 'Sequence [B, C=3, T=30, V=17, M=1]',
-    outputTensor: 'Action Probabilities [B, 6] + Biometric States',
-    latencyTrt: '1.6 ms',
+    stepLabel: '4. Confirm & FSM',
+    title: 'Two-Stage Phone + Safety FSM',
+    subtitle: 'YOLOv11n ROI Crop & Episode State Machine',
+    inputTensor: 'Hand ROI Crop [1, 3, 320, 320] (khi có Pose Cue)',
+    outputTensor: 'Confirmed PhoneBox + FSM State (5 mức)',
+    latencyLabel: '0 ms (lái thường) / ~12 ms (ROI)',
     description:
-      'Nhánh 1 tính toán công thức hình học tường minh (EAR, MAR, PERCLOS 60s, SolvePnP Yaw/Pitch/Roll). Nhánh 2 chạy mạng đồ thị không-thời gian ST-GCN và PoseC3D trên cửa sổ 30 frames để bắt hành vi dùng điện thoại, rời tay vô-lăng và bù che khuất kính mắt.',
-    relatedModels: ['ST-GCN-Cabin', 'PoseC3D-Lite'],
+      'Chỉ cắt vùng vuông quanh tay chạy YOLOv11n (COCO class 67, giới hạn 5Hz + nhớ che khuất 1s) khi Tầng 1 có Pose Cue để loại bỏ báo giả gãi đầu/uống nước. Hợp nhất toàn bộ tín hiệu vào Safety FSM quản lý sự kiện theo từng Episode.',
+    relatedModels: ['YOLOv11n (Class 67)'],
   },
   {
     id: 'output',
-    stepLabel: 'Đầu Ra',
-    title: 'Cảnh Báo & Forensic Log',
-    subtitle: 'WebSocket HUD Stream + Lưu bằng chứng vi phạm',
-    inputTensor: 'Alert State + Telemetry JSON',
-    outputTensor: 'Canvas HUD 60Hz + Forensic Clip (.MP4/.JSON)',
-    latencyTrt: '0.4 ms',
+    stepLabel: '5. Stream & Blackbox',
+    title: 'WebSocket 30Hz + PyAV H.264',
+    subtitle: 'Canvas HUD + Clip ±5s + Auto Retention',
+    inputTensor: 'FSM Episode + JpegRingBuffer [t-5s, t+5s]',
+    outputTensor: 'Signed H.264 MP4 + SQLite Series + WS JSON',
+    latencyLabel: '0 ms blocking (Worker nền)',
     description:
-      'Truyền thông số sinh trắc học thời gian thực qua WebSocket lên giao diện Canvas HUD và tự động cắt clip 5s quanh thời điểm vi phạm.',
+      'Stream telemetry 30Hz qua WebSocket bảo vệ bằng One-time Ticket & Origin check tới HTML5 Canvas HUD (validate bằng Zod). Khi mở Episode vi phạm, thread ClipRecorder nén clip H.264 (faststart) bất đồng bộ và tự dọn đĩa theo lịch 30 ngày / 5GB.',
     relatedModels: [],
   },
 ];
 
 const MODEL_REGISTRY = [
   {
+    name: 'MediaPipe FaceLandmarker',
+    task: 'DMS 478 3D Landmarks (lọc 50 điểm HUD) + 52 Blendshapes',
+    inputSize: 'RGB [480, 640, 3]',
+    sizeSpec: '3.6 MB (FP16)',
+    runtime: 'MediaPipe Tasks CPU',
+    weights: 'face_landmarker.task (SHA-256 verified)',
+    details: 'Google MediaPipe official · EAR/MAR + solvePnP 3D Pose + driver_hint',
+  },
+  {
     name: 'YOLOv11n-Pose',
-    task: 'OMS Occupant Detection & 17 COCO Keypoints',
-    inputSize: '[1, 3, 640, 640]',
-    params: '2.9M',
-    flops: '7.4 GFLOPs',
-    weights: 'yolov11n_pose_cabin (.pt / .onnx / .engine)',
-    dataset: 'COCO-Pose + InCabin-OMS (OKS-AP: 74.8%)',
+    task: 'OMS Multi-Person Detection & 17 COCO Keypoints',
+    inputSize: '[1, 3, 320, 320]',
+    sizeSpec: '2.9M params · 6.0 MB',
+    runtime: 'PyTorch CPU / CUDA',
+    weights: 'yolo11n-pose.pt (SHA-256 verified)',
+    details: 'Ultralytics v8.4.0 · COCO-Pose · 5-Seat Topology & Optical Seatbelt',
   },
   {
-    name: 'PFLD-50-DMS',
-    task: 'DMS 50 Facial Landmarks & 3D Head Pose Euler',
-    inputSize: '[1, 3, 112, 112]',
-    params: '1.2M',
-    flops: '0.9 GFLOPs',
-    weights: 'pfld_50pt_ir (.pt / .onnx / .engine)',
-    dataset: '300W + WFLW-IR Night (NME: 3.14%)',
-  },
-  {
-    name: 'ST-GCN-Cabin',
-    task: 'Temporal Skeleton Action (Phone, Hands-off-wheel)',
-    inputSize: '[1, 3, 30, 17, 1]',
-    params: '1.8M',
-    flops: '1.6 GFLOPs',
-    weights: 'stgcn_cabin_30f (.pt / .onnx / .engine)',
-    dataset: 'StateFarm + Custom IR Cabin (Top-1 Acc: 95.6%)',
-  },
-  {
-    name: 'PoseC3D-Lite',
-    task: 'Heatmap Temporal Occlusion Compensation (v=1)',
-    inputSize: '[1, 17, 15, 56, 56]',
-    params: '2.4M',
-    flops: '3.2 GFLOPs',
-    weights: 'posec3d_occ_fp16 (.onnx / .engine)',
-    dataset: 'Sunglasses & Steering Occlusion Set (F1: 93.2%)',
+    name: 'YOLOv11n (Class 67)',
+    task: 'Two-Stage Phone Confirmation trên vùng ROI quanh tay',
+    inputSize: 'Crop [1, 3, 320, 320]',
+    sizeSpec: '2.6M params · 5.4 MB',
+    runtime: 'On-Demand (5Hz khi có Cue)',
+    weights: 'yolo11n.pt (SHA-256 verified)',
+    details: 'Ultralytics v8.4.0 · COCO Class 67 (cell phone) · 0 ms khi lái thường',
   },
 ];
 
@@ -142,33 +133,43 @@ export default function PipelineView() {
               Kiến Trúc Hệ Thống, Danh Mục Mô Hình AI &amp; Công Thức Toán Học
             </h1>
             <p className="text-sm text-[#9CA3AF]">
-              Tài liệu kỹ thuật sống (Living Technical Spec): Bấm vào từng khối trong sơ đồ Pipeline để kiểm tra kích thước Tensor đầu vào/đầu ra và mô hình tương ứng.
+              Tài liệu kỹ thuật đồng bộ trực tiếp với mã nguồn: Bấm vào từng khối trong Pipeline để kiểm tra luồng dữ liệu, độ trễ thực tế và mô hình tương ứng.
             </p>
           </div>
 
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#111827] border border-[#1F2937] text-xs font-mono">
-              <span className={`w-2 h-2 rounded-full ${backendConnectionState === 'online' ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-              <span className="text-[#9CA3AF]">Engine Hoạt Động:</span>
-              <span className="text-[#06B6D4] font-semibold">{systemStatus?.active_engine || activeBackend}</span>
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  backendConnectionState === 'online'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : 'bg-amber-400'
+                }`}
+              />
+              <span className="text-[#9CA3AF]">Runtime:</span>
+              <span className="text-[#06B6D4] font-semibold">
+                {systemStatus?.active_engine || activeBackend}
+              </span>
               <span className="text-[#64748B]">·</span>
-              <span className="text-emerald-400 font-semibold">{systemStatus?.device || 'CPU'}</span>
+              <span className="text-emerald-400 font-semibold">
+                {systemStatus?.device || 'CPU'}
+              </span>
             </span>
           </div>
         </div>
 
-        {/* Area 1: Interactive 3-Stage Pipeline Block Diagram */}
+        {/* Area 1: Interactive 5-Stage End-to-End Pipeline Block Diagram */}
         <section
-          aria-label="Sơ đồ luồng xử lý 3 tầng"
+          aria-label="Sơ đồ luồng xử lý Edge AI"
           className="bg-[#111827] border border-[#1F2937] rounded-[8px] p-5 space-y-5"
         >
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold uppercase tracking-wider text-[#F9FAFB] flex items-center gap-2">
               <GitBranch className="w-4 h-4 text-[#06B6D4]" />
-              <span>Sơ Đồ Luồng Xử Lý 3 Tầng (Interactive 3-Stage Pipeline)</span>
+              <span>Sơ Đồ Luồng Xử Lý Edge AI Thời Gian Thực (End-to-End Pipeline)</span>
             </h2>
             <span className="text-xs font-mono text-[#06B6D4]">
-              Click vào từng khối để xem Tensor Shape
+              Click vào từng khối để xem Input / Output
             </span>
           </div>
 
@@ -195,7 +196,7 @@ export default function PipelineView() {
                       <div className="text-xs text-[#9CA3AF]">{node.subtitle}</div>
                     </div>
                     <div className="mt-3 pt-2 border-t border-[#1F2937] font-mono text-[11px] text-[#10B981]">
-                      TRT: {node.latencyTrt}
+                      {node.latencyLabel}
                     </div>
                   </button>
 
@@ -207,7 +208,7 @@ export default function PipelineView() {
             })}
           </div>
 
-          {/* Selected Node Tensor Inspector Box */}
+          {/* Selected Node Data Inspector Box */}
           <div
             data-testid="pipeline-tensor-inspector"
             className="bg-[#0B0F19] border border-[#06B6D4]/50 rounded-[6px] p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center"
@@ -223,11 +224,11 @@ export default function PipelineView() {
 
             <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-xs">
               <div className="bg-[#111827] border border-[#1F2937] rounded p-3">
-                <div className="text-[11px] text-[#9CA3AF]">Input Tensor Shape:</div>
+                <div className="text-[11px] text-[#9CA3AF]">Đầu Vào (Input):</div>
                 <div className="text-[#F9FAFB] font-bold mt-1">{selectedNode.inputTensor}</div>
               </div>
               <div className="bg-[#111827] border border-[#1F2937] rounded p-3">
-                <div className="text-[11px] text-[#9CA3AF]">Output Tensor Shape:</div>
+                <div className="text-[11px] text-[#9CA3AF]">Đầu Ra (Output):</div>
                 <div className="text-[#10B981] font-bold mt-1">{selectedNode.outputTensor}</div>
               </div>
             </div>
@@ -239,10 +240,10 @@ export default function PipelineView() {
           <div className="p-4 border-b border-[#1F2937] flex items-center justify-between">
             <h2 className="text-base font-semibold uppercase tracking-wider text-[#F9FAFB] flex items-center gap-2">
               <Layers className="w-4 h-4 text-[#06B6D4]" />
-              <span>Bảng Thông Số Các Mô Hình AI Trong Hệ Thống (Model Registry)</span>
+              <span>Danh Mục Mô Hình AI Thực Tế Trong Hệ Thống (Model Registry)</span>
             </h2>
             <span className="text-xs font-mono text-[#9CA3AF]">
-              Tổng cộng: 4 mô hình chuyên biệt
+              Tổng cộng: 3 mô hình phối hợp (~15.6 MB)
             </span>
           </div>
 
@@ -253,10 +254,10 @@ export default function PipelineView() {
                   <th className="py-3 px-4">Tên Mô Hình</th>
                   <th className="py-3 px-3">Tác Vụ Cụ Thể</th>
                   <th className="py-3 px-3">Kích Thước Input</th>
-                  <th className="py-3 px-3">Params</th>
-                  <th className="py-3 px-3">FLOPs</th>
-                  <th className="py-3 px-3">Định Dạng Trọng Số</th>
-                  <th className="py-3 px-4">Tập Dữ Liệu &amp; Độ Chính Xác</th>
+                  <th className="py-3 px-3">Quy Mô</th>
+                  <th className="py-3 px-3">Runtime</th>
+                  <th className="py-3 px-3">Trọng Số</th>
+                  <th className="py-3 px-4">Nguồn &amp; Vai Trò</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1F2937] font-mono tabular-nums">
@@ -276,10 +277,14 @@ export default function PipelineView() {
                       </td>
                       <td className="py-3 px-3 font-sans text-[#F9FAFB]">{model.task}</td>
                       <td className="py-3 px-3 whitespace-nowrap">{model.inputSize}</td>
-                      <td className="py-3 px-3 text-[#F9FAFB] font-semibold">{model.params}</td>
-                      <td className="py-3 px-3 text-[#10B981] font-semibold">{model.flops}</td>
+                      <td className="py-3 px-3 text-[#F9FAFB] font-semibold whitespace-nowrap">
+                        {model.sizeSpec}
+                      </td>
+                      <td className="py-3 px-3 text-[#10B981] font-semibold whitespace-nowrap">
+                        {model.runtime}
+                      </td>
                       <td className="py-3 px-3 text-[11px]">{model.weights}</td>
-                      <td className="py-3 px-4 font-sans text-[#F9FAFB]">{model.dataset}</td>
+                      <td className="py-3 px-4 font-sans text-[#F9FAFB]">{model.details}</td>
                     </tr>
                   );
                 })}
@@ -300,18 +305,15 @@ export default function PipelineView() {
             {/* 6-Point Eye Diagram SVG */}
             <div className="bg-[#0B0F19] border border-[#1F2937] rounded-[6px] p-3 flex items-center justify-center">
               <svg viewBox="0 0 260 95" className="w-full h-24">
-                {/* Eye contour polygon */}
                 <polygon
                   points="30,48 85,20 155,20 210,48 155,76 85,76"
                   fill="rgba(16, 185, 129, 0.1)"
                   stroke="#10B981"
                   strokeWidth="2"
                 />
-                {/* Horizontal & Vertical distance lines */}
                 <line x1="30" y1="48" x2="210" y2="48" stroke="#06B6D4" strokeWidth="1.5" strokeDasharray="4 3" />
                 <line x1="85" y1="20" x2="85" y2="76" stroke="#EF4444" strokeWidth="1.5" strokeDasharray="3 3" />
                 <line x1="155" y1="20" x2="155" y2="76" stroke="#EF4444" strokeWidth="1.5" strokeDasharray="3 3" />
-                {/* 6 Points p1..p6 */}
                 {[
                   { x: 30, y: 48, lbl: 'p1' },
                   { x: 85, y: 20, lbl: 'p2' },
@@ -342,50 +344,56 @@ export default function PipelineView() {
                 EAR = (||p2 - p6|| + ||p3 - p5||) / (2 * ||p1 - p4||)
               </div>
               <p>
-                • <strong className="text-[#F9FAFB]">MAR (Mouth Aspect Ratio):</strong> Tỷ số khoảng cách dọc môi trong chia cho chiều rộng khóe miệng (Ngáp khi MAR &gt; 0.60 duy trì &gt; 1.2s).
+                • <strong className="text-[#F9FAFB]">EAR &amp; MAR tăng cường Blendshapes:</strong> Kết hợp hình học mí mắt/môi với xác suất <code className="font-mono text-[#06B6D4]">eyeBlink</code> &amp; <code className="font-mono text-[#06B6D4]">jawOpen</code>. Ngủ gật khi EAR &lt; ngưỡng cá nhân &ge; 1.5s; ngáp khi MAR &gt; 0.55 &ge; 1.2s.
               </p>
               <p>
-                • <strong className="text-[#F9FAFB]">PERCLOS (Cửa sổ 60s):</strong> Phần trăm số khung hình trong 60 giây mà mắt nhắm &gt;= 80% (EAR &lt; ngưỡng cá nhân). Báo động đỏ khi PERCLOS &gt; 15%.
+                • <strong className="text-[#F9FAFB]">PERCLOS 60s theo trọng số thời gian:</strong> Tính trên <strong>RAW EAR</strong> (không qua EMA), cần 30s warmup mới đánh giá và tự reset sau 10s mất mặt. Báo động khi PERCLOS &ge; 15%.
               </p>
             </div>
           </div>
 
-          {/* Card 2: Occlusion Handling & Fisheye Distortion */}
+          {/* Card 2: False-Positive Defense & Camera Health */}
           <div className="bg-[#111827] border border-[#1F2937] rounded-[8px] p-5 space-y-4">
             <div className="flex items-center gap-2 text-base font-semibold text-[#F9FAFB]">
-              <EyeOff className="w-4 h-4 text-[#F59E0B]" />
-              <h3>2. Xử Lý Đeo Kính &amp; Che Khuất (v=1)</h3>
+              <ShieldAlert className="w-4 h-4 text-[#F59E0B]" />
+              <h3>2. Chống Báo Giả &amp; Sức Khỏe Camera</h3>
             </div>
 
             <div className="space-y-3 text-xs text-[#9CA3AF] leading-relaxed">
               <div className="p-3 rounded bg-[#0B0F19] border border-[#1F2937] font-mono text-[#F59E0B]">
-                COCO Visibility Flag: v=2 (Rõ) | v=1 (Bị che) | v=0 (Mất)
+                Pose Cue (Hysteresis) → YOLOv11n ROI Crop (5Hz)
               </div>
               <p>
-                • <strong className="text-[#F9FAFB]">Chống nhiễu điểm đơn bằng PoseC3D:</strong> Khi tài xế đeo kính râm hoặc vành vô-lăng che khuất cổ tay (<code className="font-mono text-[#F59E0B]">occluded=1</code>), hệ thống không dùng tọa độ điểm rời rạc mà xếp chồng 15 khung hình Heatmap 3D để suy luận hành vi.
+                • <strong className="text-[#F9FAFB]">Xác nhận điện thoại 2 tầng:</strong> Tư thế tay gần tai/mặt/ngực chỉ đóng vai trò đề xuất; sự kiện <code className="font-mono text-[#EF4444]">PHONE_USE</code> chỉ kích hoạt khi YOLOv11n thực sự nhìn thấy điện thoại quanh bàn tay, loại bỏ báo giả gãi đầu/uống nước.
               </p>
               <p>
-                • <strong className="text-[#F9FAFB]">Hiệu chỉnh góc rộng Fisheye:</strong> Ma trận nội tại camera (Camera Intrinsics K &amp; Distortion D) được áp dụng trước bước SolvePnP giúp góc đầu Yaw/Pitch chính xác ngay cả khi lắp camera góc 160° ở cột A hoặc gương chiếu hậu.
+                • <strong className="text-[#F9FAFB]">Hiệu chuẩn 5s &amp; 3D Head Pose:</strong> Lọc phân vị P20–P90 để đặt ngưỡng EAR cá nhân, trừ bù góc lắp đặt camera (yaw0, pitch0) sau giải <code className="font-mono text-[#06B6D4]">solvePnP + RQDecomp3x3</code>.
+              </p>
+              <p>
+                • <strong className="text-[#F9FAFB]">CameraHealthMonitor:</strong> Báo lỗi <code className="font-mono text-[#F59E0B]">CAMERA_FAULT</code> khi mất tín hiệu (&gt;1.5s), ống kính bị che (std &lt; 6.0) hoặc cảm biến đứng hình (hash <code className="font-mono text-[#06B6D4]">blake2b</code> trùng tuyệt đối 3s).
               </p>
             </div>
           </div>
 
-          {/* Card 3: Privacy-by-Design & Data Governance */}
+          {/* Card 3: Privacy-by-Design & Security Hardening */}
           <div className="bg-[#111827] border border-[#1F2937] rounded-[8px] p-5 space-y-4">
             <div className="flex items-center gap-2 text-base font-semibold text-[#F9FAFB]">
               <ShieldCheck className="w-4 h-4 text-[#10B981]" />
-              <h3>3. Bảo Mật Dữ Liệu Khuôn Mặt (Privacy)</h3>
+              <h3>3. Bảo Mật &amp; Quyền Riêng Tư (Privacy)</h3>
             </div>
 
             <div className="space-y-3 text-xs text-[#9CA3AF] leading-relaxed">
               <div className="p-3 rounded bg-[#0B0F19] border border-[#10B981]/40 font-mono text-[#10B981]">
-                100% Edge In-Memory Processing · Zero Cloud Streaming
+                100% Edge Local · Bearer + WS Ticket + HMAC Media
               </div>
               <p>
-                • <strong className="text-[#F9FAFB]">Xử lý hoàn toàn tại biên (Edge AI):</strong> Toàn bộ luồng video từ camera buồng lái được giải mã và suy luận trực tiếp trong RAM/VRAM của thiết bị biên (Jetson Orin / RTX GPU), tuyệt đối không truyền video thô lên đám mây.
+                • <strong className="text-[#F9FAFB]">Xử lý hoàn toàn tại biên:</strong> Toàn bộ suy luận diễn ra cục bộ trên RAM thiết bị biên, camera bật/tắt On-Demand theo kết nối, không đẩy khuôn mặt lên đám mây.
               </p>
               <p>
-                • <strong className="text-[#F9FAFB]">Lưu trữ tối thiểu (Data Minimization):</strong> Hệ thống chỉ ghi lại vector tọa độ vô danh 50 điểm mặt + 17 điểm khớp và chỉ lưu Ring-Buffer 5 giây khi phát hiện vi phạm an toàn nghiêm trọng phục vụ tra cứu pháp y.
+                • <strong className="text-[#F9FAFB]">Hộp đen không chặn luồng:</strong> Đệm <code className="font-mono text-[#06B6D4]">JpegRingBuffer</code> trong RAM (nhẹ gấp 10–20×) chỉ xuất clip H.264 MP4 ±5s khi FSM mở Episode, kèm cơ chế tự dọn sau 30 ngày / trần 5GB.
+              </p>
+              <p>
+                • <strong className="text-[#F9FAFB]">Kiểm soát truy cập:</strong> REST dùng Bearer Token, WebSocket dùng One-time Ticket (TTL 30s) + Origin allow-list, ảnh/clip bằng chứng đặt tên UUID phục vụ qua chữ ký HMAC-SHA256 (TTL 5 phút).
               </p>
             </div>
           </div>

@@ -8,6 +8,7 @@ CabinGuard AI - Camera Stream, Health Monitor & Evidence Ring Buffer
 """
 
 import cv2
+import hashlib
 import math
 import time
 import threading
@@ -60,7 +61,10 @@ class CameraHealthMonitor:
     Detects conditions in which the driver cannot be monitored:
     - no frames for `signal_timeout_sec`
     - covered lens / black image (very low contrast) for `fault_hold_sec`
-    - frozen image (consecutive frames practically identical) for `fault_hold_sec`
+    - frozen image: byte-identical consecutive frames for `frozen_hold_sec`. A working sensor always
+      adds noise, so even a perfectly still driver never produces identical frames, whereas a hung
+      camera / driver re-delivers the same buffer. (Comparing downscaled images instead flagged a
+      driver holding still with eyes closed - exactly the microsleep case that must be detected.)
     """
 
     def __init__(
@@ -69,31 +73,31 @@ class CameraHealthMonitor:
         fault_hold_sec: float = 2.0,
         startup_grace_sec: float = 3.0,
         dark_std_threshold: float = 6.0,
-        frozen_diff_threshold: float = 0.3,
+        frozen_hold_sec: float = 3.0,
+        start_time: float | None = None,
     ):
         self.signal_timeout_sec = signal_timeout_sec
         self.fault_hold_sec = fault_hold_sec
         self.startup_grace_sec = startup_grace_sec
         self.dark_std_threshold = dark_std_threshold
-        self.frozen_diff_threshold = frozen_diff_threshold
+        self.frozen_hold_sec = frozen_hold_sec
 
-        self._created_at = time.monotonic()
+        # Same clock as the timestamps passed to update()/status() (video time when replaying clips)
+        self._created_at = time.monotonic() if start_time is None else start_time
         self._last_frame_at: float | None = None
         self._dark_since: float | None = None
         self._frozen_since: float | None = None
-        self._prev_thumb: np.ndarray | None = None
+        self._prev_digest: bytes | None = None
         self._lock = threading.Lock()
 
     def update(self, frame: np.ndarray, now: float):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
         thumb = cv2.resize(gray, (32, 24), interpolation=cv2.INTER_AREA).astype(np.float32)
         is_dark = float(thumb.std()) < self.dark_std_threshold
+        digest = hashlib.blake2b(np.ascontiguousarray(frame).data, digest_size=16).digest()
         with self._lock:
-            is_frozen = (
-                self._prev_thumb is not None
-                and float(np.abs(thumb - self._prev_thumb).mean()) < self.frozen_diff_threshold
-            )
-            self._prev_thumb = thumb
+            is_frozen = digest == self._prev_digest
+            self._prev_digest = digest
             self._last_frame_at = now
             self._dark_since = (self._dark_since or now) if is_dark else None
             self._frozen_since = (self._frozen_since or now) if is_frozen and not is_dark else None
@@ -113,7 +117,7 @@ class CameraHealthMonitor:
             return HealthStatus(False, open_error or "Mất tín hiệu camera")
         if dark_since is not None and now - dark_since >= self.fault_hold_sec:
             return HealthStatus(False, "Camera bị che hoặc hình ảnh quá tối")
-        if frozen_since is not None and now - frozen_since >= self.fault_hold_sec:
+        if frozen_since is not None and now - frozen_since >= self.frozen_hold_sec:
             return HealthStatus(False, "Hình ảnh camera bị đứng")
         return HealthStatus(True)
 

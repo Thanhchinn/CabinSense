@@ -1,0 +1,12 @@
+{
+  "video": "10b_seatbelt_unfastened.mp4",
+  "description": "Không thắt dây an toàn suốt 15 giây",
+  "expected_events": [
+    {
+      "type": "UNBELTED",
+      "start_sec": 0.0,
+      "max_delay_sec": 6.0
+    }
+  ],
+  "ignore_events": []
+}

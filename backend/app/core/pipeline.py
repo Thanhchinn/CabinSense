@@ -11,6 +11,9 @@ thread-safe); MediaPipe detectors are per session.
 
 import threading
 import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -20,12 +23,64 @@ from app.core.camera import FrameData
 from app.core.fsm import SafetyFSM
 from app.cv.dms import FacialLandmarksSynthesizer
 from app.cv.oms import OccupantAnalyzer
+from app.cv.phone import PhoneConfirmer, PhoneDetectorProtocol, PixelBox, search_box_around
 
 LEVEL_MAP = {"SAFE": "SAFE", "WARNING": "WARN", "CRITICAL": "DANGER", "NO_FACE": "WARN", "CAMERA_FAULT": "DANGER"}
 
 
+def _phone_search(
+    driver_occ: dict[str, Any] | None, frame_shape: tuple[int, ...]
+) -> tuple[bool, PixelBox | None]:
+    """(pose cue, region around the driver's hand where a held phone must be visible)."""
+    if driver_occ is None:
+        return False, None
+    pose_cue = bool(driver_occ["phoneDetected"]) or driver_occ.get("phoneBbox") is not None
+    if not pose_cue:
+        return False, None
+    if driver_occ.get("phoneBbox"):
+        bx1, by1, bx2, by2 = driver_occ["phoneBbox"]
+        center = ((bx1 + bx2) / 2.0, (by1 + by2) / 2.0)
+    else:
+        wrists = [kp for kp in driver_occ["keypoints"] if kp["name"] in ("left_wrist", "right_wrist")]
+        wrist = max(wrists, key=lambda kp: kp["confidence"])
+        center = (wrist["x"], wrist["y"])
+    body_height = driver_occ["bbox"][3] - driver_occ["bbox"][1]
+    side = min(float(min(frame_shape[:2])), max(160.0, 0.6 * body_height))
+    return True, search_box_around(center, side, frame_shape)
+
+
 def _norm_box(box, w: int, h: int) -> list[float]:
     return [round(box[0] / w, 4), round(box[1] / h, 4), round(box[2] / w, 4), round(box[3] / h, 4)]
+
+
+@dataclass(frozen=True)
+class TelemetrySample:
+    t: float
+    # None while the driver's face is not visible (never a fake 0)
+    ear: float | None
+    mar: float | None
+    yaw: float | None
+    pitch: float | None
+
+
+class TelemetryRing:
+    """Last `max_seconds` of per-frame driver telemetry, used to store the curve around each event."""
+
+    def __init__(self, max_seconds: float):
+        self.max_seconds = max_seconds
+        self._samples: deque[TelemetrySample] = deque()
+        self._lock = threading.Lock()
+
+    def append(self, sample: TelemetrySample):
+        with self._lock:
+            self._samples.append(sample)
+            cutoff = sample.t - self.max_seconds
+            while self._samples and self._samples[0].t < cutoff:
+                self._samples.popleft()
+
+    def window(self, start: float, end: float) -> list[TelemetrySample]:
+        with self._lock:
+            return [s for s in self._samples if start <= s.t <= end]
 
 
 class PipelineSession:
@@ -36,12 +91,20 @@ class PipelineSession:
         fsm_thresholds: dict[str, float],
         pose_zeros: tuple[float, float] = (0.0, 0.0),
         driver_roi: tuple[float, float, float, float] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        phone_detector: PhoneDetectorProtocol | None = None,
+        telemetry_seconds: float = 12.0,
     ):
         self.model = model
         self.model_lock = model_lock
-        self.fsm = SafetyFSM(**fsm_thresholds)
+        # Injectable clock: live monitoring uses wall time, video replay (evals) uses video time
+        self.clock = clock
+        self.fsm = SafetyFSM(**fsm_thresholds, clock=clock)
         self.dms = FacialLandmarksSynthesizer(driver_roi=driver_roi)
         self.oms = OccupantAnalyzer(is_lhd=True, driver_roi=driver_roi)
+        # Pose cues only propose phone use; the object detector must confirm it (see app.cv.phone)
+        self.phone = PhoneConfirmer(phone_detector, clock)
+        self.telemetry = TelemetryRing(telemetry_seconds)
         self.lock = threading.Lock()
         # Database id of the event of the currently open episode (owned by this session)
         self.open_event_id: int | None = None
@@ -86,7 +149,7 @@ class PipelineSession:
         # DMS first: the driver's face (largest face in the driver-seat ROI) decides which body is the driver
         dms_res = self.dms.process_frame(
             frame=frame,
-            t_now=time.time(),
+            t_now=self.clock(),
             ear_thresh=self.fsm.ear_threshold,
             calib_zeros=(self.pose_zeros[0], self.pose_zeros[1], 0.0),
         )
@@ -103,11 +166,9 @@ class PipelineSession:
         yaw = pitch = roll = 0.0
         gaze_status = "Mất dấu khuôn mặt"
         landmarks50: list[list[float]] = []
-        phone_detected = bool(driver_occ["phoneDetected"]) if driver_occ else False
-        phones_bbox: list[list[float]] = []
-
-        if driver_occ and driver_occ.get("phoneBbox"):
-            phones_bbox.append(_norm_box(driver_occ["phoneBbox"], width, height))
+        phone_box = self.phone.update(frame, *_phone_search(driver_occ, frame.shape))
+        phone_detected = phone_box is not None
+        phones_bbox: list[list[float]] = [_norm_box(phone_box.box, width, height)] if phone_box else []
 
         if dms_res["face_detected"]:
             driver_detected = True
@@ -121,13 +182,6 @@ class PipelineSession:
             gaze_status = dms_res["head_pose"]["gaze_status"]
             landmarks50 = dms_res.get("landmarks_50", [])
 
-        if driver_occ and phone_detected and not phones_bbox:
-            # Phone still confirmed (hysteresis) but no hand box this frame: box the DRIVER's most visible wrist
-            wrists = [kp for kp in driver_occ["keypoints"] if kp["name"] in ("left_wrist", "right_wrist")]
-            wrist = max(wrists, key=lambda kp: kp["confidence"])
-            wx, wy = wrist["x"], wrist["y"]
-            phones_bbox.append(_norm_box([wx - 25, wy - 40, wx + 25, wy + 40], width, height))
-
         # Seatbelt violation check: driver or any passenger explicitly unbelted
         unbelted = any(occ.get("seatbeltFastened") is False for occ in occupants)
 
@@ -136,9 +190,22 @@ class PipelineSession:
             roll=roll, perclos=perclos, phone_detected=phone_detected, unbelted=unbelted,
         )
         kpt_ms = (time.perf_counter() - t1) * 1000
+        face = bool(dms_res["face_detected"])
+        self.telemetry.append(TelemetrySample(
+            t=self.clock(),
+            ear=round(ear, 3) if face else None,
+            mar=round(mar, 3) if face else None,
+            yaw=round(yaw, 1) if face else None,
+            pitch=round(pitch, 1) if face else None,
+        ))
 
         persons17 = []
         for occ in occupants:
+            is_driver = occ["role"] == "driver"
+            # Only a detector-confirmed phone is reported; a raised hand alone is normal behaviour
+            action = occ["occupantStatus"]
+            if action == "PHONE_USE" and not (is_driver and phone_detected):
+                action = "NORMAL"
             persons17.append({
                 "trackId": occ["trackId"],
                 "role": "driver" if occ["role"] == "driver" else "passenger",
@@ -148,8 +215,8 @@ class PipelineSession:
                     for kp in occ["keypoints"]
                 ],
                 "seatbeltOk": occ["seatbeltFastened"],
-                "phoneDetected": occ["phoneDetected"],
-                "action": occ["occupantStatus"],
+                "phoneDetected": is_driver and phone_detected,
+                "action": action,
             })
 
         driver_box = _norm_box(driver_occ["bbox"], width, height) if driver_occ else None

@@ -1,0 +1,12 @@
+{
+  "video": "07_phone_call.mp4",
+  "description": "Giây 5: cầm điện thoại áp tai 5 giây",
+  "expected_events": [
+    {
+      "type": "PHONE_USE",
+      "start_sec": 5.0,
+      "max_delay_sec": 3.0
+    }
+  ],
+  "ignore_events": []
+}

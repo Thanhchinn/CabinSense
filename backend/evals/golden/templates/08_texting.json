@@ -1,0 +1,12 @@
+{
+  "video": "08_texting.mp4",
+  "description": "Giây 5: hai tay cầm điện thoại nhắn tin trước ngực 5 giây",
+  "expected_events": [
+    {
+      "type": "PHONE_USE",
+      "start_sec": 5.0,
+      "max_delay_sec": 3.0
+    }
+  ],
+  "ignore_events": []
+}
